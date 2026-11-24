@@ -132,3 +132,40 @@ def test_plot_saves_a_picture_with_gaps_and_several_days(tmp_path):
     plot_reconstructions(results, "Bush 12, cane 3", output_path=picture)
 
     assert picture.stat().st_size > 10_000
+
+
+def test_jaws_are_offset_in_each_tags_own_frame(tmp_path):
+    """Jaws sit at the clip offset in each tag's own axes, and at the offset for the reference."""
+    from scipy.spatial.transform import Rotation
+
+    from src.reconstruct import jaw_position
+
+    # A tag turned 90 degrees about y: its +x (right) is reference -z, its +z (back) is reference +x.
+    turned = Rotation.from_euler("y", 90, degrees=True).as_quat()
+    assert jaw_position(np.array([0.1, 0.2, 0.3]), turned, [0.01, 0.0, 0.05]) == pytest.approx(
+        [0.15, 0.2, 0.29])
+
+    save(tmp_path, DAY_1, {1: ([0.1, 0.2, 0.3], 10, True)})
+    (result,), _ = reconstruct(find_recordings(tmp_path, "12", "3"), jaw_offset_m=[0.01, 0.0, 0.05])
+    assert result.tags[1].jaw_position == pytest.approx([0.11, 0.2, 0.35])
+    assert result.reference_jaw == pytest.approx([0.01, 0, 0.05])
+
+
+def test_command_line_reads_the_clip_offset_from_the_config(tmp_path):
+    """--config sets the jaws at clip offset plus tag thickness, written as jaw columns."""
+    save(tmp_path, DAY_1, {1: ([0.1, 0.2, 0.3], 10, True)})
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "tag_size_m: 0.038\nclip_offset_m: [0.015, 0.0, 0.02]\ntag_thickness_m: 0.003\n"
+        "objects:\n  - name: cane_1\n    tags:\n      - id: 1\n"
+    )
+    subprocess.run(
+        [sys.executable, "-m", "src.reconstruct", "--bush", "12", "--cane", "3",
+         "--folder", str(tmp_path), "--config", str(config)],
+        capture_output=True, text=True, check=True,
+    )
+
+    with open(tmp_path / "bush12_cane3_20260601_reconstruction.csv", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [float(rows[0][f"jaw_{axis}"]) for axis in "xyz"] == pytest.approx([0.015, 0, 0.023])
+    assert [float(rows[1][f"jaw_{axis}"]) for axis in "xyz"] == pytest.approx([0.115, 0.2, 0.323])

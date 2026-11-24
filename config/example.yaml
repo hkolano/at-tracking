@@ -11,6 +11,13 @@ tag_family: tag36h11
 # tag_sizes_m:
 #   0: 0.080
 
+# Clip that holds each tag on the cane, used by reconstruction to locate the jaws.
+# clip_offset_m: [right, down, back] in metres, from the middle of the tag's back
+#                face to the clip's jaws, in the tag's own axes seen face-on.
+# tag_thickness_m: printed plate thickness, from the tag's face to its back.
+clip_offset_m: [0.030, 0.0, 0.0053] # small tag (center-to-center circle the clips are 38.2mm long)
+tag_thickness_m: 0.003
+
 # Minimum detector confidence. Higher rejects more false or poor detections.
 decision_margin: 3.0
 

@@ -25,15 +25,20 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+from src.config import load_config
 from src.measurement import AVERAGE_SUFFIX, recording_stem, row_pose
 
 # Warn when a tag's recordings disagree by more than this, which suggests the cane
 # or the reference moved between recordings.
 SPREAD_WARNING_MM = 10.0
 
+# Tag centres are drawn faintly behind the clip jaws in the plot.
+TAG_COLOUR = "gray"
+TAG_ALPHA = 0.35
+
 RECONSTRUCTION_COLUMNS = [
     "bush_id", "cane_id", "date", "reference_id", "tag_id", "name",
-    "x", "y", "z", "qx", "qy", "qz", "qw",
+    "x", "y", "z", "qx", "qy", "qz", "qw", "jaw_x", "jaw_y", "jaw_z",
     "n_recordings", "n_frames", "spread_mm", "recordings",
 ]
 
@@ -62,6 +67,7 @@ class TagEstimate:
     n_frames: int
     spread_mm: float        # largest distance of one recording from the combined position
     recordings: list
+    jaw_position: np.ndarray = None  # (3,) clip jaws, reference frame
 
 
 @dataclass
@@ -70,6 +76,7 @@ class Reconstruction:
 
     date: str               # YYYYmmdd
     reference_id: int
+    reference_jaw: np.ndarray = field(default_factory=lambda: np.zeros(3))  # reference tag's clip jaws
     tags: dict = field(default_factory=dict)          # tag_id -> TagEstimate
     recordings: list = field(default_factory=list)    # CSV names that contributed
     not_well_detected: dict = field(default_factory=dict)  # tag_id -> name, never usable
@@ -142,13 +149,25 @@ def combine(measurements):
     )
 
 
-def reconstruct(paths, include_unjudged=False, reference_id=None):
+def jaw_position(position, quaternion, jaw_offset_m):
+    """Return where a tag's clip jaws are, given their (3,) offset in the tag's frame.
+
+    The tag frame, seen face-on, has x right, y down and z straight back.
+    """
+    return position + R.from_quat(quaternion).apply(np.asarray(jaw_offset_m, dtype=np.float64))
+
+
+def reconstruct(paths, include_unjudged=False, reference_id=None, jaw_offset_m=(0.0, 0.0, 0.0)):
     """Build one Reconstruction per day from a cane's recordings.
 
     Positions from different recordings can only be combined if they share a
     reference tag. Each day uses reference_id if given, or else the reference used
     by most of that day's well-detected measurements; recordings with another
     reference are left out with a warning.
+
+    jaw_offset_m is the (3,) offset from each tag's pose origin (front face centre)
+    to its clip's jaws, in the tag's frame, used to locate the jaws of every tag
+    and of the reference.
 
     Returns:
         (list of Reconstructions, oldest first, list of general warnings)
@@ -173,7 +192,10 @@ def reconstruct(paths, include_unjudged=False, reference_id=None):
             chosen = max(set(references), key=references.count)
         else:
             chosen = None
-        result = Reconstruction(date=date, reference_id=chosen)
+        result = Reconstruction(
+            date=date, reference_id=chosen,
+            reference_jaw=np.array(jaw_offset_m, dtype=np.float64),  # reference frame = its tag frame
+        )
 
         others = sorted({m.recording for m in measurements if m.reference_id != chosen})
         if others:
@@ -187,6 +209,7 @@ def reconstruct(paths, include_unjudged=False, reference_id=None):
             by_tag.setdefault(measurement.tag_id, []).append(measurement)
         for tag_id, tag_measurements in sorted(by_tag.items()):
             estimate = combine(tag_measurements)
+            estimate.jaw_position = jaw_position(estimate.position, estimate.quaternion, jaw_offset_m)
             result.tags[tag_id] = estimate
             if estimate.spread_mm > SPREAD_WARNING_MM:
                 result.warnings.append(
@@ -211,6 +234,7 @@ def write_reconstruction_csv(path, bush_id, cane_id, result):
         writer.writerow([
             bush_id, cane_id, result.date, result.reference_id, result.reference_id,
             "reference", *["0.000000"] * 6, "1.000000",
+            *(f"{value:.6f}" for value in result.reference_jaw),
             len(result.recordings), "", "", ";".join(result.recordings),
         ])
         for estimate in result.tags.values():
@@ -223,6 +247,7 @@ def write_reconstruction_csv(path, bush_id, cane_id, result):
                 estimate.name,
                 *(f"{value:.6f}" for value in estimate.position),
                 *(f"{value:.6f}" for value in estimate.quaternion),
+                *(f"{value:.6f}" for value in estimate.jaw_position),
                 len(estimate.recordings),
                 estimate.n_frames,
                 f"{estimate.spread_mm:.1f}",
@@ -235,10 +260,12 @@ def print_reconstruction(result):
     print(f"\n{result.date}: {len(result.recordings)} recordings, "
           f"relative to reference tag {result.reference_id}")
     print(f"  {'tag':>4}  {'name':<12} {'x (m)':>8} {'y (m)':>8} {'z (m)':>8}  "
-          f"{'recordings':>10}  {'spread':>8}")
+          f"{'jaw x':>8} {'jaw y':>8} {'jaw z':>8}  {'recordings':>10}  {'spread':>8}")
     for estimate in result.tags.values():
         x, y, z = estimate.position
+        jx, jy, jz = estimate.jaw_position
         print(f"  {estimate.tag_id:>4}  {estimate.name:<12} {x:+8.3f} {y:+8.3f} {z:+8.3f}  "
+              f"{jx:+8.3f} {jy:+8.3f} {jz:+8.3f}  "
               f"{len(estimate.recordings):>10}  {estimate.spread_mm:>5.1f} mm")
     if not result.tags:
         print("  No well-detected tags.")
@@ -250,12 +277,14 @@ def print_reconstruction(result):
 
 
 def plot_reconstructions(reconstructions, title, output_path=None, show=False):
-    """Plot each day's tags in 3D, joined in tag ID order, all days on one set of axes.
+    """Plot each day's clip jaws in 3D, joined in tag ID order, all days on one set of axes.
 
-    The reference tag is drawn as a star at the origin. Tags are joined in ID order
-    (0 to 1, 1 to 2, and so on). A dashed line means tags are missing between the
-    two, because they were never well detected that day. All axes use the same scale,
-    so the cane's shape isn't distorted.
+    The clip jaws are what's joined, in tag ID order (0 to 1, 1 to 2, and so on),
+    with the reference tag's jaws drawn as a star. A dashed line means tags are
+    missing between the two, because they were never well detected that day. The
+    tags themselves are drawn as faint gray points, not joined, with the reference
+    tag as a gray star at the origin. All axes use the same scale, so the cane's
+    shape isn't distorted.
 
     Args:
         reconstructions: Reconstructions to draw, one colour per day.
@@ -276,24 +305,32 @@ def plot_reconstructions(reconstructions, title, output_path=None, show=False):
 
     for index, result in enumerate(reconstructions):
         colour = colours(index % 10)
-        points = {result.reference_id: np.zeros(3)}
-        points.update({tag_id: estimate.position for tag_id, estimate in result.tags.items()})
-        ordered = sorted(points)
-        all_points.extend(points.values())
+        jaws = {result.reference_id: result.reference_jaw}
+        jaws.update({tag_id: estimate.jaw_position for tag_id, estimate in result.tags.items()})
+        ordered = sorted(jaws)
+        all_points.extend(jaws.values())
 
+        # Tag centres: faint gray, not joined.
+        if result.tags:
+            tag_positions = np.array([estimate.position for estimate in result.tags.values()])
+            all_points.extend(tag_positions)
+            axes.scatter(*tag_positions.T, color=TAG_COLOUR, alpha=TAG_ALPHA, s=30, depthshade=False)
+        axes.scatter(0, 0, 0, color=TAG_COLOUR, alpha=TAG_ALPHA, marker="*", s=200, depthshade=False)
+
+        # Clip jaws: joined in tag ID order.
         for first, second in zip(ordered, ordered[1:]):
-            segment = np.array([points[first], points[second]])
+            segment = np.array([jaws[first], jaws[second]])
             style = "-" if second == first + 1 else "--"
             axes.plot(*segment.T, style, color=colour, linewidth=2)
 
         tags = [tag_id for tag_id in ordered if tag_id != result.reference_id]
         if tags:
-            positions = np.array([points[tag_id] for tag_id in tags])
+            positions = np.array([jaws[tag_id] for tag_id in tags])
             axes.scatter(*positions.T, color=colour, s=40, depthshade=False,
                          label=f"{result.date} ({len(result.recordings)} recordings)")
-        axes.scatter(0, 0, 0, color=colour, marker="*", s=250, depthshade=False)
+        axes.scatter(*result.reference_jaw, color=colour, marker="*", s=250, depthshade=False)
         for tag_id in ordered:
-            axes.text(*points[tag_id], f"  {tag_id}", color=colour, fontsize=10)
+            axes.text(*jaws[tag_id], f"  {tag_id}", color=colour, fontsize=10)
 
     # Equal scale on every axis: a cube centred on the data.
     all_points = np.array(all_points)
@@ -308,7 +345,8 @@ def plot_reconstructions(reconstructions, title, output_path=None, show=False):
     axes.set_xlabel("x (m)")
     axes.set_ylabel("y (m)")
     axes.set_zlabel("z (m)")
-    axes.set_title(f"{title}\nrelative to reference tag {', '.join(map(str, reference_ids))} (star)")
+    axes.set_title(f"{title}\nclip jaws relative to reference tag {', '.join(map(str, reference_ids))} "
+                   "(star); tags in gray")
     if any(result.tags for result in reconstructions):
         axes.legend(loc="upper left")
 
@@ -340,6 +378,11 @@ def main():
     parser.add_argument("--date", help="Only this day, as YYYYmmdd")
     parser.add_argument("--reference", type=int, help="Reference tag ID; defaults to the most used one")
     parser.add_argument(
+        "--config",
+        help="Config with clip_offset_m and tag_thickness_m, to locate the clip jaws; "
+             "without it the jaws are placed at the tag centres",
+    )
+    parser.add_argument(
         "--include-unjudged",
         action="store_true",
         help="Use every tag in recordings made before tags were judged well detected",
@@ -358,7 +401,18 @@ def main():
     if not paths:
         sys.exit(f"No recordings of bush {args.bush}, cane {args.cane} in {folder}.")
 
-    reconstructions, warnings = reconstruct(paths, args.include_unjudged, args.reference)
+    jaw_offset_m = np.zeros(3)
+    if args.config:
+        jaw_offset_m = load_config(args.config).jaw_offset_m
+        right, down, back = jaw_offset_m * 1000
+        print(f"Clip jaws are {right:.1f} mm right, {down:.1f} mm down and {back:.1f} mm "
+              "behind each tag's face centre.")
+    else:
+        print("Warning: no --config given, so the clip jaws are placed at the tag centres.")
+
+    reconstructions, warnings = reconstruct(
+        paths, args.include_unjudged, args.reference, jaw_offset_m=jaw_offset_m,
+    )
     if args.date:
         reconstructions = [result for result in reconstructions if result.date == args.date]
     for warning in warnings:

@@ -1,0 +1,1125 @@
+FeatureScript 3083;
+import(path : "onshape/std/common.fs", version : "3083.0");
+
+// ============================================================================
+// AprilTag / AprilGrid Generator for Onshape
+// (two-color, clip-on, Prusa XL friendly)
+//
+// HOW TO USE: In a Feature Studio, keep the first two lines Onshape wrote
+// (the "FeatureScript ####;" line and the common.fs import) and paste
+// everything below this comment block underneath them.
+//
+// Single tags are drawn exactly like the official AprilTag library
+// (apriltag_to_image in github.com/AprilRobotics/apriltag), so they match the
+// official tag images, orientation included.
+// "Tag size" follows the AprilTag definition: the edge of the square between
+// the detection corners (for 16h5/25h9/36h11 that is the outer edge of the
+// black border).
+//
+// AprilGrid mode reproduces Kalibr's kalibr_create_target_pdf exactly:
+// tag36h11 with a 2-cell black border, black corner squares between tags,
+// ID 0 at the bottom-left, IDs increasing left to right, then upward.
+// "Tag size" and "Tag spacing" are Kalibr's tagSize and tagSpacing.
+// Grid data: "1" = white, row-major from the top row, hex encoded.
+//
+// Clip tab: thickness (clip height) can be set separately from the plate.
+// The tab always sits on the back face (z = 0, the print bed side).
+//
+// Optional white dot inlaid in the back face marks the tag center
+// (the AprilTag pose origin), for lining up a clip or mount.
+//
+// clip_angle (single tags): a black wedge on the back, hinged on the right back
+// edge (seen from the front) and tilted 30 degrees, with a rounded end centered
+// on the tag center, 0.125" larger in radius than the back dot.
+// ============================================================================
+
+export enum TabDirection
+{
+    annotation { "Name" : "In line with the tag" }
+    IN_LINE,
+    annotation { "Name" : "Perpendicular (90 degrees, out the back)" }
+    PERPENDICULAR
+}
+
+export enum AprilTagFamily
+{
+    annotation { "Name" : "tag16h5 (30 IDs)" }
+    TAG16H5,
+    annotation { "Name" : "tag25h9 (35 IDs)" }
+    TAG25H9,
+    annotation { "Name" : "tag36h11 (587 IDs)" }
+    TAG36H11,
+    annotation { "Name" : "tagStandard41h12 (2115 IDs)" }
+    TAGSTANDARD41H12,
+    annotation { "Name" : "tagCircle21h7 (38 IDs)" }
+    TAGCIRCLE21H7
+}
+
+const TAG_ID_BOUNDS = { (unitless) : [0, 0, 2114] } as IntegerBoundSpec;
+const QUIET_ZONE_BOUNDS = { (unitless) : [0, 0, 4] } as IntegerBoundSpec;
+const TAGS_X_BOUNDS = { (unitless) : [1, 6, 30] } as IntegerBoundSpec;
+const TAGS_Y_BOUNDS = { (unitless) : [1, 6, 30] } as IntegerBoundSpec;
+const SPACING_BOUNDS = { (unitless) : [0.05, 0.3, 1.0] } as RealBoundSpec;
+
+const TAG_SIZE_BOUNDS =
+{
+    (meter)      : [0.005, 0.0762, 2],
+    (centimeter) : 7.62,
+    (millimeter) : 76.2,
+    (inch)       : 3,
+    (foot)       : 0.25000,
+    (yard)       : 0.08333
+} as LengthBoundSpec;
+const GRID_TAG_SIZE_BOUNDS =
+{
+    (meter)      : [0.005, 0.024, 0.5],
+    (centimeter) : 2.4,
+    (millimeter) : 24,
+    (inch)       : 0.94,
+    (foot)       : 0.07833,
+    (yard)       : 0.02611
+} as LengthBoundSpec;
+const BOARD_BORDER_BOUNDS =
+{
+    (meter)      : [0, 0.005, 0.1],
+    (centimeter) : 0.5,
+    (millimeter) : 5,
+    (inch)       : 0.2,
+    (foot)       : 0.01667,
+    (yard)       : 0.00556
+} as LengthBoundSpec;
+const TEXT_HEIGHT_BOUNDS =
+{
+    (meter)      : [0.001, 0.006, 0.1],
+    (centimeter) : 0.6,
+    (millimeter) : 6,
+    (inch)       : 0.25,
+    (foot)       : 0.02083,
+    (yard)       : 0.00694
+} as LengthBoundSpec;
+const MARGIN_BOUNDS =
+{
+    (meter)      : [0, 0.004, 0.5],
+    (centimeter) : 0.4,
+    (millimeter) : 4,
+    (inch)       : 0.15,
+    (foot)       : 0.01250,
+    (yard)       : 0.00417
+} as LengthBoundSpec;
+const THICKNESS_BOUNDS =
+{
+    (meter)      : [0.0004, 0.003, 0.05],
+    (centimeter) : 0.3,
+    (millimeter) : 3,
+    (inch)       : 0.12,
+    (foot)       : 0.01000,
+    (yard)       : 0.00333
+} as LengthBoundSpec;
+const INLAY_BOUNDS =
+{
+    (meter)      : [0.0001, 0.001, 0.05],
+    (centimeter) : 0.1,
+    (millimeter) : 1,
+    (inch)       : 0.04,
+    (foot)       : 0.00333,
+    (yard)       : 0.00111
+} as LengthBoundSpec;
+const DOT_DIAMETER_BOUNDS =
+{
+    (meter)      : [0.0005, 0.005, 0.1],
+    (centimeter) : 0.5,
+    (millimeter) : 5,
+    (inch)       : 0.2,
+    (foot)       : 0.01667,
+    (yard)       : 0.00556
+} as LengthBoundSpec;
+const DOT_DEPTH_BOUNDS =
+{
+    (meter)      : [0.0001, 0.0006, 0.02],
+    (centimeter) : 0.06,
+    (millimeter) : 0.6,
+    (inch)       : 0.025,
+    (foot)       : 0.00208,
+    (yard)       : 0.00069
+} as LengthBoundSpec;
+const TAB_WIDTH_BOUNDS =
+{
+    (meter)      : [0.001, 0.025, 0.5],
+    (centimeter) : 2.5,
+    (millimeter) : 25,
+    (inch)       : 1,
+    (foot)       : 0.08333,
+    (yard)       : 0.02778
+} as LengthBoundSpec;
+const TAB_LENGTH_BOUNDS =
+{
+    (meter)      : [0.001, 0.025, 0.5],
+    (centimeter) : 2.5,
+    (millimeter) : 25,
+    (inch)       : 1,
+    (foot)       : 0.08333,
+    (yard)       : 0.02778
+} as LengthBoundSpec;
+const TAB_THICKNESS_BOUNDS =
+{
+    (meter)      : [0.0004, 0.003, 0.05],
+    (centimeter) : 0.3,
+    (millimeter) : 3,
+    (inch)       : 0.12,
+    (foot)       : 0.01000,
+    (yard)       : 0.00333
+} as LengthBoundSpec;
+const GUSSET_BOUNDS =
+{
+    (meter)      : [0, 0.003, 0.05],
+    (centimeter) : 0.3,
+    (millimeter) : 3,
+    (inch)       : 0.12,
+    (foot)       : 0.01000,
+    (yard)       : 0.00333
+} as LengthBoundSpec;
+const GROOVE_WIDTH_BOUNDS =
+{
+    (meter)      : [0.0002, 0.003, 0.05],
+    (centimeter) : 0.3,
+    (millimeter) : 3,
+    (inch)       : 0.12,
+    (foot)       : 0.01000,
+    (yard)       : 0.00333
+} as LengthBoundSpec;
+const GROOVE_DEPTH_BOUNDS =
+{
+    (meter)      : [0.0001, 0.0006, 0.02],
+    (centimeter) : 0.06,
+    (millimeter) : 0.6,
+    (inch)       : 0.025,
+    (foot)       : 0.00208,
+    (yard)       : 0.00069
+} as LengthBoundSpec;
+// clip_angle wedge: tilt angle, and how far its rounded end extends past the back dot's edge.
+const CLIP_ANGLE = 30 * degree;
+const CLIP_ANGLE_CLEARANCE = 0.125 * inch;
+
+const GROOVE_OFFSET_BOUNDS =
+{
+    (meter)      : [0.0005, 0.008, 0.5],
+    (centimeter) : 0.8,
+    (millimeter) : 8,
+    (inch)       : 0.3,
+    (foot)       : 0.02500,
+    (yard)       : 0.00833
+} as LengthBoundSpec;
+
+annotation { "Feature Type Name" : "AprilTag",
+             "Feature Type Description" : "Two-part AprilTag or Kalibr AprilGrid: black base with clip tab and white inlay" }
+export const aprilTag = defineFeature(function(context is Context, id is Id, definition is map)
+    precondition
+    {
+        annotation { "Name" : "AprilGrid board (Kalibr)", "Default" : false }
+        definition.aprilGrid is boolean;
+
+        if (!definition.aprilGrid)
+        {
+            annotation { "Name" : "Tag family" }
+            definition.family is AprilTagFamily;
+
+            annotation { "Name" : "Tag ID" }
+            isInteger(definition.tagId, TAG_ID_BOUNDS);
+
+            annotation { "Name" : "Tag size (AprilTag definition)" }
+            isLength(definition.tagSize, TAG_SIZE_BOUNDS);
+
+            annotation { "Name" : "Extra white quiet zone (in cells)" }
+            isInteger(definition.quietZone, QUIET_ZONE_BOUNDS);
+        }
+        else
+        {
+            annotation { "Name" : "Tags across (tagCols)" }
+            isInteger(definition.tagsX, TAGS_X_BOUNDS);
+
+            annotation { "Name" : "Tags down (tagRows)" }
+            isInteger(definition.tagsY, TAGS_Y_BOUNDS);
+
+            annotation { "Name" : "Tag size (tagSize)" }
+            isLength(definition.gridTagSize, GRID_TAG_SIZE_BOUNDS);
+
+            annotation { "Name" : "Tag spacing ratio (tagSpacing)" }
+            isReal(definition.tagSpacing, SPACING_BOUNDS);
+
+            annotation { "Name" : "White border around board" }
+            isLength(definition.boardBorder, BOARD_BORDER_BOUNDS);
+        }
+
+        annotation { "Name" : "Add label (family and ID)", "Default" : false }
+        definition.addLabel is boolean;
+
+        if (definition.addLabel)
+        {
+            annotation { "Name" : "Label text height" }
+            isLength(definition.textHeight, TEXT_HEIGHT_BOUNDS);
+
+            annotation { "Name" : "Bold label", "Default" : false }
+            definition.boldLabel is boolean;
+        }
+
+        annotation { "Name" : "Black margin beyond white area" }
+        isLength(definition.margin, MARGIN_BOUNDS);
+
+        annotation { "Name" : "Total thickness" }
+        isLength(definition.thickness, THICKNESS_BOUNDS);
+
+        annotation { "Name" : "White inlay depth" }
+        isLength(definition.inlayDepth, INLAY_BOUNDS);
+
+        annotation { "Name" : "White center dot on back", "Default" : false }
+        definition.addBackDot is boolean;
+
+        if (!definition.aprilGrid)
+        {
+            annotation { "Name" : "clip_angle (30 degree wedge on back)", "Default" : false }
+            definition.clipAngle is boolean;
+        }
+
+        if (definition.addBackDot || (!definition.aprilGrid && definition.clipAngle))
+        {
+            annotation { "Name" : "Dot diameter" }
+            isLength(definition.dotDiameter, DOT_DIAMETER_BOUNDS);
+        }
+
+        if (definition.addBackDot)
+        {
+            annotation { "Name" : "Dot depth" }
+            isLength(definition.dotDepth, DOT_DEPTH_BOUNDS);
+        }
+
+        annotation { "Name" : "Add clip tab", "Default" : true }
+        definition.addTab is boolean;
+
+        if (definition.addTab)
+        {
+            annotation { "Name" : "Tab direction" }
+            definition.tabDirection is TabDirection;
+
+            annotation { "Name" : "Tab width" }
+            isLength(definition.tabWidth, TAB_WIDTH_BOUNDS);
+
+            annotation { "Name" : "Tab length" }
+            isLength(definition.tabLength, TAB_LENGTH_BOUNDS);
+
+            annotation { "Name" : "Custom tab thickness (clip height)", "Default" : false }
+            definition.customTabThickness is boolean;
+
+            if (definition.customTabThickness)
+            {
+                annotation { "Name" : "Tab thickness" }
+                isLength(definition.tabThickness, TAB_THICKNESS_BOUNDS);
+            }
+
+            if (definition.tabDirection == TabDirection.PERPENDICULAR)
+            {
+                annotation { "Name" : "Root gusset size (0 for none)" }
+                isLength(definition.gussetSize, GUSSET_BOUNDS);
+            }
+
+            annotation { "Name" : "Add clip detent groove", "Default" : true }
+            definition.addGroove is boolean;
+
+            if (definition.addGroove)
+            {
+                annotation { "Name" : "Groove on both faces", "Default" : true }
+                definition.grooveBothSides is boolean;
+
+                annotation { "Name" : "Groove width" }
+                isLength(definition.grooveWidth, GROOVE_WIDTH_BOUNDS);
+
+                annotation { "Name" : "Groove depth (per face)" }
+                isLength(definition.grooveDepth, GROOVE_DEPTH_BOUNDS);
+
+                annotation { "Name" : "Groove center distance from tab end" }
+                isLength(definition.grooveOffset, GROOVE_OFFSET_BOUNDS);
+            }
+        }
+
+        annotation { "Name" : "Make white inlay a single composite part", "Default" : true }
+        definition.makeComposite is boolean;
+    }
+    {
+        const T = definition.thickness;
+        const d = definition.inlayDepth;
+        if (d >= T)
+            throw regenError("White inlay depth must be less than total thickness", ["inlayDepth"]);
+        const zBot = T - d;
+        const eps = 0.01 * millimeter;   // tiny overlap so corner-touching white areas merge cleanly
+
+        // ---------------- Overall size of the white area ----------------
+        var halfW;
+        var halfH;
+        var label;
+        if (!definition.aprilGrid)
+        {
+            const info = familyInfo(definition.family);
+            if (definition.tagId >= size(info.codes))
+                throw regenError(info.name ~ " IDs go from 0 to " ~ (size(info.codes) - 1), ["tagId"]);
+            const m = definition.tagSize / info.wab;
+            halfW = (info.tw + 2 * definition.quietZone) * m / 2;
+            halfH = halfW;
+            label = info.name ~ " ID:" ~ definition.tagId;
+        }
+        else
+        {
+            const nTags = definition.tagsX * definition.tagsY;
+            if (nTags > 587)
+                throw regenError("An AprilGrid can have at most 587 tags (tag36h11)", ["tagsX"]);
+            const sp = definition.tagSpacing * definition.gridTagSize;
+            halfW = (definition.tagsX * definition.gridTagSize + (definition.tagsX + 1) * sp) / 2 + definition.boardBorder;
+            halfH = (definition.tagsY * definition.gridTagSize + (definition.tagsY + 1) * sp) / 2 + definition.boardBorder;
+            label = "AprilGrid " ~ definition.tagsX ~ "x" ~ definition.tagsY ~ " tag36h11 ID:0-" ~ (nTags - 1) ~
+                " size:" ~ roundToPrecision(definition.gridTagSize / millimeter, 2) ~ "mm" ~
+                " spacing:" ~ roundToPrecision(definition.tagSpacing, 3);
+        }
+        const plateW = halfW + definition.margin;
+        const plateH = halfH + definition.margin;
+        const labelGap = max(definition.margin, 2 * millimeter);
+        const plateBottom = definition.addLabel ? -(halfH + 2 * labelGap + definition.textHeight) : -plateH;
+
+        // ---------------- Black base plate ----------------
+        fCuboid(context, id + "base", {
+                    "corner1" : vector(-plateW, plateBottom, 0 * meter),
+                    "corner2" : vector(plateW, plateH, T)
+                });
+
+        if (definition.addTab)
+        {
+            const perp = definition.tabDirection == TabDirection.PERPENDICULAR;
+            const tw2 = definition.tabWidth / 2;
+            const L = definition.tabLength;
+            const gus = perp ? definition.gussetSize : 0 * meter;
+            const tT = definition.customTabThickness ? definition.tabThickness : T;   // clip height
+
+            if (perp)
+            {
+                // Tab stands straight out of the back face (90 degrees), flush with the bottom edge.
+                // Thickness grows inward (+Y) from the bottom edge. The marker face (z = T) stays unobstructed.
+                fCuboid(context, id + "tab", {
+                            "corner1" : vector(-tw2, plateBottom, -L),
+                            "corner2" : vector(tw2, plateBottom + tT, 0 * meter)
+                        });
+            }
+            else
+            {
+                // Tab continues below the bottom edge, sitting on the back face (z = 0, the print bed).
+                fCuboid(context, id + "tab", {
+                            "corner1" : vector(-tw2, plateBottom - L, 0 * meter),
+                            "corner2" : vector(tw2, plateBottom, tT)
+                        });
+            }
+            var tabBodies = qUnion([qCreatedBy(id + "base", EntityType.BODY), qCreatedBy(id + "tab", EntityType.BODY)]);
+
+            if (perp && gus > 1e-6 * millimeter)
+            {
+                // Triangular gusset in the inside corner between the tab and the back face.
+                // Sketch plane: normal +X, sketch x = world Y, sketch y = world Z.
+                const yIn = plateBottom + tT;
+                const sk = newSketchOnPlane(context, id + "gussetSketch", {
+                            "sketchPlane" : plane(vector(-tw2, 0 * meter, 0 * meter), vector(1, 0, 0), vector(0, 1, 0))
+                        });
+                skLineSegment(sk, "l1", { "start" : vector(yIn, 0 * meter), "end" : vector(yIn + gus, 0 * meter) });
+                skLineSegment(sk, "l2", { "start" : vector(yIn + gus, 0 * meter), "end" : vector(yIn, -gus) });
+                skLineSegment(sk, "l3", { "start" : vector(yIn, -gus), "end" : vector(yIn, 0 * meter) });
+                skSolve(sk);
+                opExtrude(context, id + "gusset", {
+                            "entities" : qSketchRegion(id + "gussetSketch"),
+                            "direction" : vector(1, 0, 0),
+                            "endBound" : BoundingType.BLIND,
+                            "endDepth" : definition.tabWidth
+                        });
+                opDeleteBodies(context, id + "gussetSketchDelete", { "entities" : qCreatedBy(id + "gussetSketch", EntityType.BODY) });
+                tabBodies = qUnion([tabBodies, qCreatedBy(id + "gusset", EntityType.BODY)]);
+            }
+
+            opBoolean(context, id + "joinTab", {
+                        "tools" : tabBodies,
+                        "operationType" : BooleanOperationType.UNION
+                    });
+
+            if (definition.addGroove)
+            {
+                const gd = definition.grooveDepth;
+                if ((definition.grooveBothSides ? 2 * gd : gd) >= tT)
+                    throw regenError("Groove depth is too large for the tab thickness", ["grooveDepth"]);
+                if (definition.grooveOffset + definition.grooveWidth / 2 >= L - gus)
+                    throw regenError(perp ? "Groove must sit within the tab and clear of the gusset" : "Groove must sit within the tab", ["grooveOffset"]);
+
+                const gw = definition.grooveWidth / 2;
+                const xw = tw2 + 1 * millimeter;
+                if (perp)
+                {
+                    // Grooves run across the tab's two broad faces (y = plateBottom + tT and y = plateBottom)
+                    const zc = -L + definition.grooveOffset;
+                    fCuboid(context, id + "groove" + "top", {
+                                "corner1" : vector(-xw, plateBottom + tT - gd, zc - gw),
+                                "corner2" : vector(xw, plateBottom + tT + 1 * millimeter, zc + gw)
+                            });
+                    if (definition.grooveBothSides)
+                    {
+                        fCuboid(context, id + "groove" + "bottom", {
+                                    "corner1" : vector(-xw, plateBottom - 1 * millimeter, zc - gw),
+                                    "corner2" : vector(xw, plateBottom + gd, zc + gw)
+                                });
+                    }
+                }
+                else
+                {
+                    const yc = plateBottom - L + definition.grooveOffset;
+                    fCuboid(context, id + "groove" + "top", {
+                                "corner1" : vector(-xw, yc - gw, tT - gd),
+                                "corner2" : vector(xw, yc + gw, tT + 1 * millimeter)
+                            });
+                    if (definition.grooveBothSides)
+                    {
+                        fCuboid(context, id + "groove" + "bottom", {
+                                    "corner1" : vector(-xw, yc - gw, -1 * millimeter),
+                                    "corner2" : vector(xw, yc + gw, gd)
+                                });
+                    }
+                }
+                opBoolean(context, id + "cutGroove", {
+                            "targets" : qCreatedBy(id + "base", EntityType.BODY),
+                            "tools" : qCreatedBy(id + "groove", EntityType.BODY),
+                            "operationType" : BooleanOperationType.SUBTRACTION
+                        });
+            }
+        }
+
+        // ---------------- Optional angled clip wedge on the back (single tags only) ----------------
+        // Profile on the back face (z = 0): a half circle centered on the tag center
+        // (radius = dot radius + CLIP_ANGLE_CLEARANCE) with straight sides running to the
+        // right edge as seen from the front (+X). It is revolved CLIP_ANGLE out of the back
+        // about the right back edge, giving a black wedge that holds the tag at that angle.
+        if (!definition.aprilGrid && definition.clipAngle)
+        {
+            const R = definition.dotDiameter / 2 + CLIP_ANGLE_CLEARANCE;
+            if (R >= plateH || R >= -plateBottom || R >= plateW)
+                throw regenError("clip_angle wedge is wider than the plate: reduce the dot diameter", ["dotDiameter"]);
+
+            const sk = newSketchOnPlane(context, id + "clipAngleSketch", {
+                        "sketchPlane" : plane(vector(0, 0, 0) * meter, vector(0, 0, 1), vector(1, 0, 0))
+                    });
+            skLineSegment(sk, "top", { "start" : vector(plateW, R), "end" : vector(0 * meter, R) });
+            skArc(sk, "end", { "start" : vector(0 * meter, R), "mid" : vector(-R, 0 * meter), "end" : vector(0 * meter, -R) });
+            skLineSegment(sk, "bottom", { "start" : vector(0 * meter, -R), "end" : vector(plateW, -R) });
+            skLineSegment(sk, "edge", { "start" : vector(plateW, -R), "end" : vector(plateW, R) });
+            skSolve(sk);
+
+            // Hinge on the right back edge. Revolve about -Y so the wedge swings out of the back (-Z);
+            // if this geometry kernel turns the other way, redo it about +Y.
+            const hinge = vector(plateW, 0 * meter, 0 * meter);
+            opRevolve(context, id + "clipAngleA", {
+                        "entities" : qSketchRegion(id + "clipAngleSketch"),
+                        "axis" : line(hinge, vector(0, -1, 0)),
+                        "angleForward" : CLIP_ANGLE
+                    });
+            var wedgeQ = qCreatedBy(id + "clipAngleA", EntityType.BODY);
+            if (evBox3d(context, { "topology" : wedgeQ }).minCorner[2] > -1e-6 * meter)
+            {
+                opDeleteBodies(context, id + "clipAngleFlip", { "entities" : wedgeQ });
+                opRevolve(context, id + "clipAngleB", {
+                            "entities" : qSketchRegion(id + "clipAngleSketch"),
+                            "axis" : line(hinge, vector(0, 1, 0)),
+                            "angleForward" : CLIP_ANGLE
+                        });
+                wedgeQ = qCreatedBy(id + "clipAngleB", EntityType.BODY);
+            }
+            opDeleteBodies(context, id + "clipAngleSketchDelete", { "entities" : qCreatedBy(id + "clipAngleSketch", EntityType.BODY) });
+
+            opBoolean(context, id + "joinClipAngle", {
+                        "tools" : qUnion([qCreatedBy(id + "base", EntityType.BODY), wedgeQ]),
+                        "operationType" : BooleanOperationType.UNION
+                    });
+        }
+
+        // ---------------- White geometry (every step lives under id + "white") ----------------
+        if (!definition.aprilGrid)
+        {
+            const info = familyInfo(definition.family);
+            const tw = info.tw;
+            const q = definition.quietZone;
+            const g = tw + 2 * q;
+            const bits = hexToBits(info.codes[definition.tagId], tw * tw);
+            var grid = makeArray(g * g, 1);
+            for (var r = 0; r < tw; r += 1)
+            {
+                for (var c = 0; c < tw; c += 1)
+                {
+                    grid[(r + q) * g + (c + q)] = bits[r * tw + c];
+                }
+            }
+            const m = definition.tagSize / info.wab;
+            buildGridCells(context, id + "white" + "t0", grid, g, -halfW, halfH, m, zBot, T, eps);
+        }
+        else
+        {
+            const X = definition.tagsX;
+            const Y = definition.tagsY;
+            const ts = definition.gridTagSize;
+            const sp = definition.tagSpacing * ts;
+            const pitch = ts + sp;
+            const featW = X * ts + (X + 1) * sp;
+            const featH = Y * ts + (Y + 1) * sp;
+            const x0 = -featW / 2 + sp;   // lower-left corner of tag 0
+            const y0 = -featH / 2 + sp;
+
+            // White background with black windows for every tag and corner square.
+            // Windows are shrunk by eps so the white stays connected where black corners touch.
+            fCuboid(context, id + "white" + "bg", {
+                        "corner1" : vector(-halfW, -halfH, zBot),
+                        "corner2" : vector(halfW, halfH, T)
+                    });
+            for (var ty = 0; ty < Y; ty += 1)
+            {
+                for (var tx = 0; tx < X; tx += 1)
+                {
+                    const L = x0 + tx * pitch;
+                    const B = y0 + ty * pitch;
+                    fCuboid(context, id + "white" + "bgHoles" + ("t" ~ (ty * X + tx)), {
+                                "corner1" : vector(L + eps, B + eps, zBot - d),
+                                "corner2" : vector(L + ts - eps, B + ts - eps, T + d)
+                            });
+                }
+            }
+            for (var j = 0; j <= Y; j += 1)
+            {
+                for (var i = 0; i <= X; i += 1)
+                {
+                    const L = x0 - sp + i * pitch;
+                    const B = y0 - sp + j * pitch;
+                    fCuboid(context, id + "white" + "bgHoles" + ("c" ~ (j * (X + 1) + i)), {
+                                "corner1" : vector(L + eps, B + eps, zBot - d),
+                                "corner2" : vector(L + sp - eps, B + sp - eps, T + d)
+                            });
+                }
+            }
+            opBoolean(context, id + "white" + "bgCut", {
+                        "targets" : qCreatedBy(id + "white" + "bg", EntityType.BODY),
+                        "tools" : qCreatedBy(id + "white" + "bgHoles", EntityType.BODY),
+                        "operationType" : BooleanOperationType.SUBTRACTION
+                    });
+
+            // Tag data cells: official tag36h11 pattern with its outer white ring turned black
+            // (Kalibr's 2-cell black border). ID = X * row + column, row 0 at the bottom.
+            const info = familyInfo(AprilTagFamily.TAG36H11);
+            const b = ts / 10;
+            for (var ty = 0; ty < Y; ty += 1)
+            {
+                for (var tx = 0; tx < X; tx += 1)
+                {
+                    const tagId = ty * X + tx;
+                    var grid = hexToBits(info.codes[tagId], 100);
+                    for (var k = 0; k < 10; k += 1)
+                    {
+                        grid[k] = 0;
+                        grid[90 + k] = 0;
+                        grid[k * 10] = 0;
+                        grid[k * 10 + 9] = 0;
+                    }
+                    const L = x0 + tx * pitch;
+                    const top = y0 + ty * pitch + ts;
+                    buildGridCells(context, id + "white" + ("t" ~ tagId), grid, 10, L, top, b, zBot, T, eps);
+                }
+            }
+        }
+
+        // ---------------- Optional white text label ----------------
+        if (definition.addLabel)
+        {
+            const font = definition.boldLabel ? "OpenSans-Bold.ttf" : "OpenSans-Regular.ttf";
+            const lp = id + "white" + "label";
+            const q1 = makeTextBodies(context, lp + "p1", label, font, definition.textHeight, zBot, d);
+            const b1 = evBox3d(context, { "topology" : q1, "tight" : true });
+            const w1 = b1.maxCorner[0] - b1.minCorner[0];
+            const h1 = b1.maxCorner[1] - b1.minCorner[1];
+            opDeleteBodies(context, lp + "p1" + "discard", { "entities" : q1 });
+            const availW = 2 * plateW - 2 * labelGap;
+            const f = min(definition.textHeight / h1, availW / w1);
+            if (availW / w1 < definition.textHeight / h1)
+                reportFeatureInfo(context, id, "Label was shrunk to fit the plate width");
+            const q2 = makeTextBodies(context, lp + "p2", label, font, definition.textHeight * f, zBot, d);
+            const b2 = evBox3d(context, { "topology" : q2, "tight" : true });
+            const cx = (b2.minCorner[0] + b2.maxCorner[0]) / 2;
+            const cy = (b2.minCorner[1] + b2.maxCorner[1]) / 2;
+            const targetY = -(halfH + labelGap + definition.textHeight / 2);
+            opTransform(context, lp + "center", {
+                        "bodies" : q2,
+                        "transform" : transform(vector(-cx, targetY - cy, 0 * meter))
+                    });
+        }
+
+        // ---------------- Optional white center dot on the back face ----------------
+        // Tag center (the pose origin) is at x = 0, y = 0 for single tags and AprilGrids.
+        if (definition.addBackDot)
+        {
+            if (definition.dotDepth >= zBot)
+                throw regenError("Dot depth must be less than total thickness minus white inlay depth", ["dotDepth"]);
+            const dotR = definition.dotDiameter / 2;
+            if (dotR >= min(plateW, plateH))
+                throw regenError("Dot is larger than the plate", ["dotDiameter"]);
+            fCylinder(context, id + "white" + "backDot", {
+                        "bottomCenter" : vector(0, 0, 0) * meter,
+                        "topCenter" : vector(0 * meter, 0 * meter, definition.dotDepth),
+                        "radius" : dotR
+                    });
+        }
+
+        // ---------------- Colors and names ----------------
+        const baseQ = qCreatedBy(id + "base", EntityType.BODY);
+        const whiteBodies = evaluateQuery(context, qBodyType(qCreatedBy(id + "white", EntityType.BODY), BodyType.SOLID));
+        const whiteQ = qUnion(whiteBodies);
+
+        setProperty(context, { "entities" : baseQ, "propertyType" : PropertyType.NAME, "value" : label ~ " - Black" });
+        setProperty(context, { "entities" : baseQ, "propertyType" : PropertyType.APPEARANCE, "value" : color(0.08, 0.08, 0.08) });
+        setProperty(context, { "entities" : whiteQ, "propertyType" : PropertyType.APPEARANCE, "value" : color(0.97, 0.97, 0.97) });
+        if (!definition.makeComposite)
+            setProperty(context, { "entities" : whiteQ, "propertyType" : PropertyType.NAME, "value" : label ~ " - White" });
+
+        // ---------------- Pocket the black base for the white inlay ----------------
+        opBoolean(context, id + "pocket", {
+                    "targets" : baseQ,
+                    "tools" : whiteQ,
+                    "operationType" : BooleanOperationType.SUBTRACTION,
+                    "keepTools" : true
+                });
+
+        // ---------------- Bundle the white islands into one part ----------------
+        if (definition.makeComposite)
+        {
+            opCreateCompositePart(context, id + "whiteComposite", { "bodies" : whiteQ });
+            try silent
+            {
+                setProperty(context, {
+                            "entities" : qCreatedBy(id + "whiteComposite", EntityType.BODY),
+                            "propertyType" : PropertyType.NAME,
+                            "value" : label ~ " - White"
+                        });
+            }
+        }
+    });
+
+// White cells of a g x g grid (1 = white) whose top-left corner is at (left, top), cell size m.
+// 8-connected white cells are merged into single bodies. All ids live under prefix.
+function buildGridCells(context is Context, prefix is Id, grid is array, g is number, left, top, m, zBot, zTop, eps)
+{
+    var comp = makeArray(g * g, -1);
+    var nComp = 0;
+    for (var k = 0; k < g * g; k += 1)
+    {
+        if (grid[k] == 1 && comp[k] == -1)
+        {
+            comp[k] = nComp;
+            var stack = [k];
+            while (size(stack) > 0)
+            {
+                const cur = stack[size(stack) - 1];
+                stack = resize(stack, size(stack) - 1);
+                const r = floor(cur / g);
+                const c = cur - r * g;
+                for (var dr = -1; dr <= 1; dr += 1)
+                {
+                    for (var dc = -1; dc <= 1; dc += 1)
+                    {
+                        const rr = r + dr;
+                        const cc = c + dc;
+                        if (rr >= 0 && rr < g && cc >= 0 && cc < g)
+                        {
+                            const kk = rr * g + cc;
+                            if (grid[kk] == 1 && comp[kk] == -1)
+                            {
+                                comp[kk] = nComp;
+                                stack = append(stack, kk);
+                            }
+                        }
+                    }
+                }
+            }
+            nComp += 1;
+        }
+    }
+
+    for (var n = 0; n < nComp; n += 1)
+    {
+        const groupId = prefix + ("g" ~ n);
+        var count = 0;
+        for (var k = 0; k < g * g; k += 1)
+        {
+            if (comp[k] == n)
+            {
+                const r = floor(k / g);
+                const c = k - r * g;
+                const x0 = left + c * m;
+                const yTop = top - r * m;
+                fCuboid(context, groupId + ("c" ~ k), {
+                            "corner1" : vector(x0 - eps, yTop - m - eps, zBot),
+                            "corner2" : vector(x0 + m + eps, yTop + eps, zTop)
+                        });
+                count += 1;
+            }
+        }
+        if (count > 1)
+        {
+            opBoolean(context, prefix + ("merge" ~ n), {
+                        "tools" : qCreatedBy(groupId, EntityType.BODY),
+                        "operationType" : BooleanOperationType.UNION
+                    });
+        }
+    }
+}
+
+// Extrude sketch text (counters of letters like "o" stay open) from zBot up by depth d.
+function makeTextBodies(context is Context, prefix is Id, text is string, font is string, boxH, zBot, d) returns Query
+{
+    const sk = newSketchOnPlane(context, prefix + "sketch", {
+                "sketchPlane" : plane(vector(0 * meter, 0 * meter, zBot), vector(0, 0, 1), vector(1, 0, 0))
+            });
+    skText(sk, "text", {
+                "text" : text,
+                "fontName" : font,
+                "firstCorner" : vector(0 * meter, 0 * meter),
+                "secondCorner" : vector(boxH, boxH)
+            });
+    skSolve(sk);
+    opExtrude(context, prefix + "extrude", {
+                "entities" : qSketchRegion(prefix + "sketch", true),
+                "direction" : vector(0, 0, 1),
+                "endBound" : BoundingType.BLIND,
+                "endDepth" : d
+            });
+    opDeleteBodies(context, prefix + "deleteSketch", { "entities" : qCreatedBy(prefix + "sketch", EntityType.BODY) });
+    return qCreatedBy(prefix + "extrude", EntityType.BODY);
+}
+
+const HEX_BITS = {
+        "0" : [0, 0, 0, 0], "1" : [0, 0, 0, 1], "2" : [0, 0, 1, 0], "3" : [0, 0, 1, 1],
+        "4" : [0, 1, 0, 0], "5" : [0, 1, 0, 1], "6" : [0, 1, 1, 0], "7" : [0, 1, 1, 1],
+        "8" : [1, 0, 0, 0], "9" : [1, 0, 0, 1], "a" : [1, 0, 1, 0], "b" : [1, 0, 1, 1],
+        "c" : [1, 1, 0, 0], "d" : [1, 1, 0, 1], "e" : [1, 1, 1, 0], "f" : [1, 1, 1, 1]
+    };
+
+function hexToBits(h is string, count is number) returns array
+{
+    var out = [];
+    for (var ch in splitIntoCharacters(h))
+        out = concatenateArrays([out, HEX_BITS[ch]]);
+    return resize(out, count);
+}
+
+function familyInfo(fam is AprilTagFamily) returns map
+{
+    if (fam == AprilTagFamily.TAG16H5)
+        return { "tw" : 8, "wab" : 6, "codes" : CODES_TAG16H5, "name" : "tag16h5" };
+    if (fam == AprilTagFamily.TAG25H9)
+        return { "tw" : 9, "wab" : 7, "codes" : CODES_TAG25H9, "name" : "tag25h9" };
+    if (fam == AprilTagFamily.TAG36H11)
+        return { "tw" : 10, "wab" : 8, "codes" : CODES_TAG36H11, "name" : "tag36h11" };
+    if (fam == AprilTagFamily.TAGSTANDARD41H12)
+        return { "tw" : 9, "wab" : 5, "codes" : CODES_TAGSTANDARD41H12, "name" : "tagStandard41h12" };
+    if (fam == AprilTagFamily.TAGCIRCLE21H7)
+        return { "tw" : 9, "wab" : 5, "codes" : CODES_TAGCIRCLE21H7, "name" : "tagCircle21h7" };
+    throw regenError("Unknown family");
+}
+
+// ---------------- Tag data (official AprilTag renderings, hex encoded) ----------------
+const CODES_TAG16H5 = [
+    "ff81898d85ad81ff", "ff8189b9a99581ff", "ff818d9199a981ff", "ff819195ada581ff", "ff819da5a99981ff", "ff819dbd99ad81ff", "ff81ad8d95a181ff", "ff81b99d919581ff", "ff81bdb995a581ff", "ff81859599b581ff",
+    "ff818da181ad81ff", "ff81bd81a9ad81ff", "ff8181b5a19181ff", "ff81919d8d9981ff", "ff81a1b19d8981ff", "ff81a9bd858181ff", "ff8181a58db181ff", "ff81a58dad9181ff", "ff81a995818d81ff", "ff819199a1bd81ff",
+    "ff81b9858d9d81ff", "ff81959da59581ff", "ff81b5bd918981ff", "ff8185b185b581ff", "ff81b9a5b5b181ff", "ff819d8da9b581ff", "ff81a9b595bd81ff", "ff81b5958d8181ff", "ff81819db1a981ff", "ff81a9bd89b981ff"
+];
+
+const CODES_TAG25H9 = [
+    "ffc06ab2da4df68b01ff8", "ffc06f325a8cd6b301ff8", "ffc06bb5984db64301ff8", "ffc06f355a4ce66b01ff8", "ffc0693718ac667301ff8", "ffc061b29a4c56db01ff8", "ffc063b39aadf63301ff8", "ffc068331aecd65b01ff8", "ffc06db5590d763b01ff8", "ffc066b7592d464301ff8",
+    "ffc06430dacc963b01ff8", "ffc062b0d98d260b01ff8", "ffc066b5da4c567301ff8", "ffc06f32986d06cb01ff8", "ffc06ab418cce69301ff8", "ffc06b36d80d461301ff8", "ffc06b31db0c16ab01ff8", "ffc064b6d8cdc60b01ff8", "ffc06bb1db6d662301ff8", "ffc0653719cd064b01ff8",
+    "ffc062b79bec268b01ff8", "ffc06d3099adf6e301ff8", "ffc066b658acb61301ff8", "ffc06c30196d262b01ff8", "ffc06e319aac166301ff8", "ffc06433986dd62301ff8", "ffc064b09a2d864b01ff8", "ffc06b33582c768301ff8", "ffc066345b8d562b01ff8", "ffc0643199ed56db01ff8",
+    "ffc062b49b8cb6fb01ff8", "ffc069b65a8c268301ff8", "ffc067b5184d668b01ff8", "ffc06db39b0dd68301ff8", "ffc065b4d88ce67301ff8"
+];
+
+const CODES_TAG36H11 = [
+    "ffe01b5675986a196611807ff", "ffe01b665dbc661ad625807ff", "ffe01b7649a062584639807ff", "ffe01b961da76a5b2661807ff", "ffe01ba6f1af629a0689807ff", "ffe01bc6c5b66ad8e6b1807ff", "ffe0181659a967582615807ff", "ffe0184619946b987651807ff", "ffe01886ad8767dba6b5807ff", "ffe0189695ab641916c9807ff",
+    "ffe018d63dba645ae619807ff", "ffe018f6fda5689b3655807ff", "ffe01906e98964d8a669807ff", "ffe01916d1ad60da167d807ff", "ffe01936a5b46918f6a5807ff", "ffe019469198651a66b9807ff", "ffe01966659f6d5946e1807ff", "ffe019a60dae6d9b1631807ff", "ffe019a6f99269d88645807ff", "ffe019f68d85661bb6a9807ff",
+    "ffe01a0675a9625926bd807ff", "ffe01a16618c6e5a96d1807ff", "ffe01a363594669976f9807ff", "ffe01a76c9876318b65d807ff", "ffe01a86b1aa6f1a2671807ff", "ffe01ab67196635a76ad807ff", "ffe01ac659b96f5be6c1807ff", "ffe01ae63181679ac6e9807ff", "ffe01b4695bb6c58e675807ff", "ffe01b56819f685a5689807ff",
+    "ffe01b9629ae68d816d9807ff", "ffe018b675b96a98f669807ff", "ffe01906f590631996e1807ff", "ffe0195689826f98d645807ff", "ffe0199631916fda9695807ff", "ffe019a619b56c1806a9807ff", "ffe019b60599681976bd807ff", "ffe019b6edbd641ae6d1807ff", "ffe01a36419b64da7671807ff", "ffe01a76d58e6159a6d5807ff",
+    "ffe01ab67d9d619b7625807ff", "ffe01af625ac62193675807ff", "ffe01b46a5826a99d6ed807ff", "ffe01b66798a62d8c615807ff", "ffe01b9635b567191651807ff", "ffe01be6b58b6f99b6c9807ff", "ffe0186605aa60594669807ff", "ffe01896adb9609b06b9807ff", "ffe018b6858068d9e6e1807ff", "ffe0190615b365592645807ff",
+    "ffe019d6d18b6a9ac671807ff", "ffe01a16799a6b1886c1807ff", "ffe01a364da2631b66e9807ff", "ffe01a76e1946f9aa64d807ff", "ffe01b1605ba68991615807ff", "ffe01b36c5a56cd96651807ff", "ffe01856298d6298c6cd807ff", "ffe018c679ab6358566d807ff", "ffe019b61da7649b66ad807ff", "ffe019c6f1ae6cda46d5807ff",
+    "ffe01a267185655af64d807ff", "ffe01a3659a961986661807ff", "ffe01a46458c6d99d675807ff", "ffe01a96c1a3661a76ed807ff", "ffe01ab695aa6e596615807ff", "ffe01ae655966299b651807ff", "ffe01ae6619d60daa6c9807ff", "ffe01b56b1bb619a3669807ff", "ffe01856419a6f1ab6bd807ff", "ffe01926f9b3649856e9807ff",
+    "ffe01936e5976099c6fd807ff", "ffe0199661ad691a7675807ff", "ffe01a96d9b162d866dd807ff", "ffe01bb63d98685bd659807ff", "ffe0187621a9659a965d807ff", "ffe018d689a36a58a6e9807ff", "ffe01946dd816b183689807ff", "ffe0197699ac6f5886c5807ff", "ffe019e601a763daa651807ff", "ffe01ba65dbb6a9b56bd807ff",
+    "ffe01966bd9061981629807ff", "ffe019d6258a661a26b5807ff", "ffe01bb655a66519c649807ff", "ffe01976b1ba6bda76b5807ff", "ffe019f605986c9a0655807ff", "ffe01b066980625966d1807ff", "ffe01ba67989675946ad807ff", "ffe018e6999c61590665807ff", "ffe01aa60d8c6c1846bd807ff", "ffe0193639956c193641807ff",
+    "ffe0194621b9681aa655807ff", "ffe01a16dd916d984681807ff", "ffe01aa619936a594635807ff", "ffe01ba6919763db369d807ff", "ffe0186675a86119f6a1807ff", "ffe018963593655a46dd807ff", "ffe019b6819e671b266d807ff", "ffe01a667d8b6858765d807ff", "ffe018c6e9a9641906a5807ff", "ffe0192665bf6c99b61d807ff",
+    "ffe019463d8764d89645807ff", "ffe01996b99d6d5936bd807ff", "ffe01a56a9b568d8f639807ff", "ffe01a66959964da664d807ff", "ffe01ab6298c615996b1807ff", "ffe01b06a5a269da4629807ff", "ffe01a26f99162d99675807ff", "ffe01b7619a36cd9562d807ff", "ffe01856bd9f6e58666d807ff", "ffe0193675b8639a0699807ff",
+    "ffe01b5651a362db667d807ff", "ffe01b86118e671bb6b9807ff", "ffe01bf661ac67db4659807ff", "ffe019d6958866dad6ed807ff", "ffe01b66498d6d59d609807ff", "ffe01b26ad856b590631807ff", "ffe019c6c1b2675b56c9807ff", "ffe01ab665ae68da7609807ff", "ffe01ac6519264dbe61d807ff", "ffe01946ad856599467d807ff",
+    "ffe018661590625b26b5807ff", "ffe019d6e9b86b19a635807ff", "ffe01a563d966bd926d5807ff", "ffe01826858e6e9b5655807ff", "ffe0198679a960d9f635807ff", "ffe01a8609886e5a7689807ff", "ffe018860dac6598f645807ff", "ffe019e6edaa63d90639807ff", "ffe01a566db2651906b5807ff", "ffe0190671826d58d661807ff",
+    "ffe01a36a5b16b1b2605807ff", "ffe01836ad95625996c1807ff", "ffe01a76698e681ad645807ff", "ffe01b660d8a6999e685807ff", "ffe01b7635906d5826f1807ff", "ffe01926a98167db7649807ff", "ffe01986319e6ed91639807ff", "ffe01926cd9662da56b1807ff", "ffe018169d8a665ad615807ff", "ffe01ae671a266d976e9807ff",
+    "ffe019a65d966b1ab6a9807ff", "ffe01986ada36ddab6e9807ff", "ffe018c6d5996f18f65d807ff", "ffe01ae6b1846e5a5641807ff", "ffe01a9665896f1986a9807ff", "ffe0197625856b99a691807ff", "ffe0189681bb62d9f655807ff", "ffe018a66d9e6edb6669807ff", "ffe01a460d88615bc699807ff", "ffe01ab69d8869d82691807ff",
+    "ffe018f649bb6158669d807ff", "ffe01a06b9a96558c691807ff", "ffe01846699b6cd9069d807ff", "ffe018762987611956d9807ff", "ffe01a9601b2605ab6bd807ff", "ffe01af675b36359c6c1807ff", "ffe0183699856d598679807ff", "ffe01a56a58c65dac63d807ff", "ffe01996fd9e6058d691807ff", "ffe0198641a4649be659807ff",
+    "ffe01ac6959267db76f1807ff", "ffe01816b9966a9a96ad807ff", "ffe01ad6b1916d58c6e5807ff", "ffe01b1659a06d9a9635807ff", "ffe01a1611b86d5876ad807ff", "ffe01916919f6e18e6d1807ff", "ffe0182641a2681936d5807ff", "ffe019f6d58460d93625807ff", "ffe01ab6b9946ddbf629807ff", "ffe01976a589625926e9807ff",
+    "ffe01b561196601a36d1807ff", "ffe018a6359a62d9568d807ff", "ffe01816358964d9d62d807ff", "ffe018a6f181695bd695807ff", "ffe01a56b5b06f9a8631807ff", "ffe01926c9ab679a065d807ff", "ffe01816f18f6f594609807ff", "ffe01b96d9a26d5b26bd807ff", "ffe01856d981671bd6b1807ff", "ffe01866099d605bb691807ff",
+    "ffe01986a191681a56f1807ff", "ffe019c6ad976adbe601807ff", "ffe018968db6699b864d807ff", "ffe01be6a19066db26d5807ff", "ffe019f691976a1b16a5807ff", "ffe019964db2605be681807ff", "ffe019d6118e6d5b96c1807ff", "ffe0182695886d1ab6f5807ff", "ffe019d61d956bd89639807ff", "ffe018565dba6fd806a9807ff",
+    "ffe01a06b9bd619a46e5807ff", "ffe01a06359068189691807ff", "ffe018a6b9bb64dba661807ff", "ffe01ac62987675936e1807ff", "ffe01ad6518d6adb864d807ff", "ffe019e6ddad62d846ed807ff", "ffe0187639a06359b64d807ff", "ffe01856b182611896f5807ff", "ffe01bb695916198b675807ff", "ffe01876dd99611b3639807ff",
+    "ffe01a761dad671b2649807ff", "ffe01b86d9a464da36e1807ff", "ffe0197655a9699ba645807ff", "ffe0192615b5689bd625807ff", "ffe01b96b9a0665ba651807ff", "ffe01ac67d8d601ba6d5807ff", "ffe018267586661b3689807ff", "ffe01b56819c65d906dd807ff", "ffe01806659a6e1956b1807ff", "ffe01bc6299865d8e695807ff",
+    "ffe01846b183685bb619807ff", "ffe01986ada06b59763d807ff", "ffe01ab645956318169d807ff", "ffe01b368d9d6e1a06c9807ff", "ffe019a6c1a96eda1691807ff", "ffe019361d9a6199a651807ff", "ffe0194615a36fd8f6b1807ff", "ffe01b567988679a868d807ff", "ffe01a76fd9269d9b6b9807ff", "ffe01a7675a660580665807ff",
+    "ffe01866e9b56358c629807ff", "ffe01b1681866259b645807ff", "ffe01a56cd906e5ad621807ff", "ffe01876399d60d866a1807ff", "ffe01956e9a060987659807ff", "ffe01be675ae6a59b699807ff", "ffe01a06e98b691b96f1807ff", "ffe01a36a9966158e601807ff", "ffe01ab6d9b06399d611807ff", "ffe01a16d5ad6cdae6ad807ff",
+    "ffe01b668d93629a4605807ff", "ffe018a6ada56c99f6bd807ff", "ffe01b46e5bc685ae669807ff", "ffe01a2685826dd906bd807ff", "ffe01976e1a5649b66e9807ff", "ffe01be635a96c5aa6c1807ff", "ffe01b0695be675be659807ff", "ffe01816bda2695b6651807ff", "ffe01b9609b968db8669807ff", "ffe01ad6e190625b466d807ff",
+    "ffe019e649886a5ab675807ff", "ffe01966b1be63191655807ff", "ffe018b6f18a669a66c1807ff", "ffe01ba691a16898d6ed807ff", "ffe01ac631a56a196681807ff", "ffe01866b59d621a961d807ff", "ffe01806ed916c58b655807ff", "ffe01bc6a588659b46c1807ff", "ffe01a3669b5695b9625807ff", "ffe0182689b36c1a7675807ff",
+    "ffe01826d5bc65d93619807ff", "ffe01b9651bd65d9d60d807ff", "ffe01ae671bd651b56e1807ff", "ffe019268d846a9a2629807ff", "ffe01896edaa6f1a5689807ff", "ffe01ae619a265d84645807ff", "ffe01bc6bdbd6b184659807ff", "ffe01a06899d62db6629807ff", "ffe01a56c1886d581679807ff", "ffe01946b5916b9b7645807ff",
+    "ffe0196615b067d946e1807ff", "ffe01af675b4601b960d807ff", "ffe0195665826dd9367d807ff", "ffe019c6a590611a867d807ff", "ffe019964d8862195679807ff", "ffe01b46f5926d9a5659807ff", "ffe019e6b98d6d1bc651807ff", "ffe018b65da9681b8619807ff", "ffe018c655b3665ad679807ff", "ffe01bf64d9a6d1ba6b1807ff",
+    "ffe01bc675bd6d9906ad807ff", "ffe0195675ac69d9c699807ff", "ffe01a36c5976adb0665807ff", "ffe01a6649be631946c5807ff", "ffe01986b5ba689a9601807ff", "ffe01a46a1896d5b26ad807ff", "ffe019a6718968db26e5807ff", "ffe01a96dd93631aa679807ff", "ffe0189699ac68584639807ff", "ffe01866c5926b1ae6e1807ff",
+    "ffe0198691ae6299c66d807ff", "ffe01876158e651816ad807ff", "ffe018c6219b6558a66d807ff", "ffe018064587675996b9807ff", "ffe01a6631b568d826fd807ff", "ffe01a26e5b467dbf671807ff", "ffe019c6ad8b6d98769d807ff", "ffe01a76b5a76599c6ad807ff", "ffe01a56b1b7645976cd807ff", "ffe01986d99b60994611807ff",
+    "ffe019b629a767d9c6e9807ff", "ffe01a86199b659836c1807ff", "ffe01b96e9926e1ab675807ff", "ffe01a0699916919f6bd807ff", "ffe01aa685a566dbe605807ff", "ffe01a668db66e189611807ff", "ffe0180651b46b5bd6a9807ff", "ffe01826d98c699966dd807ff", "ffe018b6c184635b96cd807ff", "ffe01a56f99d6d1a6619807ff",
+    "ffe0189621ab6fdb06a5807ff", "ffe01be6d59f671b4645807ff", "ffe01826c5a96f993665807ff", "ffe01926fda86b5816f5807ff", "ffe019563997635be659807ff", "ffe019360597605b2619807ff", "ffe01b3665b168585699807ff", "ffe01926658e601ac6a9807ff", "ffe01956018c621b4625807ff", "ffe01a26d98f6f9996bd807ff",
+    "ffe01b2605ab6ad8d679807ff", "ffe01a16bdb862db5671807ff", "ffe01b368992601b06a9807ff", "ffe01866ad8a679b9681807ff", "ffe01a0611a3669a8655807ff", "ffe01b66fdba6c9b46e5807ff", "ffe019569db266196631807ff", "ffe018a6d9bb671966f1807ff", "ffe018861da36f1aa609807ff", "ffe01ab669b36098a6a9807ff",
+    "ffe01ae64992619bd625807ff", "ffe019467dab615a5691807ff", "ffe019a645bb69990681807ff", "ffe01bd68dac6f9846a5807ff", "ffe018e66db96f9956c9807ff", "ffe01b6689b3699b16d1807ff", "ffe0188631bc65da9671807ff", "ffe01bb695976e5ad6b9807ff", "ffe01be6e1956c99c699807ff", "ffe01ac6b18b67995621807ff",
+    "ffe01b26a9a66f1ba649807ff", "ffe01ab6a586609b66cd807ff", "ffe019d62d9b695af645807ff", "ffe01846ddac6958a6bd807ff", "ffe019467d9a619a2605807ff", "ffe01b569d8b6d9b0609807ff", "ffe019965185619b3691807ff", "ffe01be651926f1a0695807ff", "ffe01ba60d896fda0625807ff", "ffe019d6a99c6fdb5665807ff",
+    "ffe01bd6e5b6691b26d1807ff", "ffe01a5659be601a666d807ff", "ffe019e6d5bc69995671807ff", "ffe01b4619ac64592699807ff", "ffe01b4619a56f1a9641807ff", "ffe01896f18e6419e65d807ff", "ffe01af619876b5a66c9807ff", "ffe01b36058b6758666d807ff", "ffe01ba6dda0661b46b1807ff", "ffe0182649bf639b3669807ff",
+    "ffe01a2675bb651ba685807ff", "ffe0189659a862da86d1807ff", "ffe01ad6a5926399869d807ff", "ffe01876bd9a6c581651807ff", "ffe01a168da46a592689807ff", "ffe01bb6698d6e182691807ff", "ffe018e679b86a9bc675807ff", "ffe01b3649956f9b7615807ff", "ffe018b665b56adb0689807ff", "ffe0184685b46ed916f5807ff",
+    "ffe018d6f9886fda26b5807ff", "ffe0184665bc6c5b36d9807ff", "ffe018b6259f6d1bc625807ff", "ffe01b56418a6adbf681807ff", "ffe018462db06f1a96dd807ff", "ffe01946f59c665836bd807ff", "ffe01a46318f6998a699807ff", "ffe019f6a5ba6fd996d5807ff", "ffe01a56e5b36898f645807ff", "ffe01896fd83625a36a5807ff",
+    "ffe01ba6bdad629b9665807ff", "ffe019f6299f6f98a6f5807ff", "ffe018562583629a36d9807ff", "ffe01a46498c6e19e6e9807ff", "ffe01ac6edb16cda2621807ff", "ffe018f6a9a16f98c695807ff", "ffe0192621a2659926a9807ff", "ffe01a8605a26299a6e5807ff", "ffe01b364da06f199699807ff", "ffe01906018a6698f6f5807ff",
+    "ffe01b867180629b1671807ff", "ffe018e6799b6c9ad6b9807ff", "ffe01b76999963d98689807ff", "ffe01ba65da669d976a1807ff", "ffe019f619ad631a16b1807ff", "ffe01bf651a46b9816c5807ff", "ffe01a36edac6d584661807ff", "ffe019062d92681a66dd807ff", "ffe01ab6e1826f59b669807ff", "ffe019c639826c994685807ff",
+    "ffe018b6d5b1651b664d807ff", "ffe018f6d1a8645a3655807ff", "ffe0182671866259e6e5807ff", "ffe01816e59d6d9ba6b1807ff", "ffe0182611ac601ac65d807ff", "ffe018e6a5966b5a4639807ff", "ffe018a6319561182655807ff", "ffe018e6759165db0615807ff", "ffe019e68d9e645a96e1807ff", "ffe01ae6dd9c639886b9807ff",
+    "ffe01a66a1886adb56b1807ff", "ffe019a629926c5bf6b5807ff", "ffe01a967db469dac6ed807ff", "ffe018360da6655ad6e5807ff", "ffe01b465586675bf6c5807ff", "ffe01a369dbb6b98d665807ff", "ffe01b364db2695826c5807ff", "ffe01ad6cdae62d9e64d807ff", "ffe01956e9b2685b160d807ff", "ffe01bb60999655896dd807ff",
+    "ffe019e615a86b1866cd807ff", "ffe019d669816e5a1669807ff", "ffe01a962d80679ad6a5807ff", "ffe01a8661a86458d61d807ff", "ffe01b66c5bc6a1b268d807ff", "ffe01a16ddbb60db8695807ff", "ffe018c67d986d1866e1807ff", "ffe01846d98e68da9631807ff", "ffe01816d5b662da66e9807ff", "ffe019e6b9816e58a6a5807ff",
+    "ffe01aa60da868599645807ff", "ffe019f6c1a36e5be6d5807ff", "ffe0183641b36dd8e6a5807ff", "ffe01ac611b7631a6639807ff", "ffe01bd695b16ed836e1807ff", "ffe0199675b66bd9a669807ff", "ffe018b63da66e19a6cd807ff", "ffe0185631ad645b8695807ff", "ffe01bd6218069dad66d807ff", "ffe01836b1896b9aa62d807ff",
+    "ffe019162dab6f591671807ff", "ffe01ac649b16f183611807ff", "ffe01a5665bf665b6609807ff", "ffe01b16ddb265d89669807ff", "ffe0192629886b591689807ff", "ffe01a06e5a36a1816c9807ff", "ffe01bb621a66c197639807ff", "ffe01ae6d9a06b593625807ff", "ffe01b9669a16b58b6fd807ff", "ffe018d661bc605846d1807ff",
+    "ffe01a16559b675b36d9807ff", "ffe01996d5a162d9b689807ff", "ffe0184659826518e67d807ff", "ffe0182611a2621856b9807ff", "ffe01aa6bd86689b1619807ff", "ffe01be61da6625a363d807ff", "ffe01a26edb96798b6dd807ff", "ffe0184605bb6b98d68d807ff", "ffe019a641bd6a58d6dd807ff", "ffe01bd66db664db3665807ff",
+    "ffe01b36a993609af6d9807ff", "ffe01a5655826f99c619807ff", "ffe018b615ac6e1a9681807ff", "ffe01b96c9806cd9561d807ff", "ffe0191615a26c1986a5807ff", "ffe01bb6a1b6679b5605807ff", "ffe01b46bda4661b56c9807ff", "ffe019e635b06e5bf64d807ff", "ffe01a06858968d9b6d9807ff", "ffe019d6158269d8a69d807ff",
+    "ffe01b163d8363d93619807ff", "ffe018d69daf635b7635807ff", "ffe01b0671ab6e1b3619807ff", "ffe01a96fd966e1946f5807ff", "ffe01a76558d6a18662d807ff", "ffe01946d5b8609866c1807ff", "ffe01a96f9ae61d8a679807ff", "ffe0190689a969dad625807ff", "ffe01a46a5ba649a2699807ff", "ffe0192639a26b9bf631807ff",
+    "ffe01aa661a56cda46f1807ff", "ffe01976ada06758d6f9807ff", "ffe01876a1806a19e6dd807ff", "ffe018d61d9c635a460d807ff", "ffe018b6b9be6199c6a1807ff", "ffe0196649996b1b26d9807ff", "ffe0180645826eda9685807ff", "ffe018767db46a1936bd807ff", "ffe019161d906e5b466d807ff", "ffe01bf6b1b863996665807ff",
+    "ffe01a46c1a76cd9c60d807ff", "ffe01a061d9963587675807ff", "ffe018d64dbc6799a681807ff", "ffe018b605b0649b7631807ff", "ffe01b06758866da765d807ff", "ffe019165dbb691946f9807ff", "ffe01b5699be6bd95601807ff", "ffe01916218c67999649807ff", "ffe01b36f592669a1621807ff", "ffe01a46c58b651846cd807ff",
+    "ffe018f6c1a56f58f6b9807ff", "ffe01a3625ba6f9bd6e9807ff", "ffe01aa665b86a5ba621807ff", "ffe01836a5be6ad886b1807ff", "ffe019369d9263d936ed807ff", "ffe01bb635bb6918a621807ff", "ffe01aa6f1b967d87641807ff", "ffe01b1609bd6a19d6b1807ff", "ffe019f6b590609ba681807ff", "ffe01b9671906918b60d807ff",
+    "ffe01b566d8b60d866b9807ff", "ffe018a619a168daf699807ff", "ffe018568191611b6651807ff", "ffe01976c1bd66182639807ff", "ffe01ab68db5611ac6a9807ff", "ffe01a76d5b167584625807ff", "ffe01a26b5a46c59b65d807ff", "ffe018d6098a6e981691807ff", "ffe018b6f9b4645b5659807ff", "ffe01af6a99b68db8611807ff",
+    "ffe018162d806a5bb6b1807ff", "ffe019b679bb65d906d5807ff", "ffe018d6c5a3639856f1807ff", "ffe0195661956fd97689807ff", "ffe018b6b5ab61dad689807ff", "ffe0182615b56b194649807ff", "ffe01b56b1aa621b863d807ff", "ffe018a6ddb867db16a5807ff", "ffe01a96a5a7655b066d807ff", "ffe01bc615ab65d93679807ff",
+    "ffe019363d976ed956b5807ff", "ffe01956c9976819f685807ff", "ffe019c6bd866298b679807ff", "ffe0187639b164998625807ff", "ffe01926158d609906f1807ff", "ffe01896498e691b56a5807ff", "ffe018d671866e183645807ff", "ffe01a96359c6cda269d807ff", "ffe018366d866bd80649807ff", "ffe01b9685aa6519d675807ff",
+    "ffe0181675bc60dbe645807ff", "ffe01a56e9b8699826ed807ff", "ffe018c6b59869dbf6bd807ff", "ffe01ad691836dd8f609807ff", "ffe0191669866b1a7619807ff", "ffe019a68988609b7685807ff", "ffe01956f58f689976c9807ff", "ffe01966a9a76e5a16b9807ff", "ffe0183631a1665b6629807ff", "ffe01b86f9b16b1b26a1807ff",
+    "ffe0195639a5679866b9807ff", "ffe0191619a261dac619807ff", "ffe019d645996cd8a6f9807ff", "ffe018e6059e6b1a36d5807ff", "ffe018f6899b6658e631807ff", "ffe01aa6a1866f1886d5807ff", "ffe01b76cda16f1a866d807ff", "ffe01836cda86ed8f6c9807ff", "ffe01ad62dbd6a5996dd807ff", "ffe01ab68986619a36b5807ff",
+    "ffe01a067987649b6675807ff", "ffe01a8629a76a985631807ff", "ffe01a36b9b86a59e6a5807ff", "ffe01916d18360195665807ff", "ffe01ba62d85605a06dd807ff", "ffe01ab619a7681a86f5807ff", "ffe01a76b5a06e987685807ff", "ffe01976b5ad655bb62d807ff", "ffe01816cd9063dba605807ff", "ffe0194635be6f19a6fd807ff",
+    "ffe01936d5a06d582629807ff", "ffe01b26c5be6dda26f1807ff", "ffe019060997639b46bd807ff", "ffe018e65da4679af6b1807ff", "ffe01946f9b86e1a36c5807ff", "ffe019f659b062db468d807ff", "ffe01a46e9a6655be6f9807ff", "ffe01a2691856c9a3679807ff", "ffe018b6f99c6398164d807ff", "ffe01aa6cdb66d1906e9807ff",
+    "ffe01846d9936b5ac615807ff", "ffe01916ed9b6b9bb659807ff", "ffe01846b99c669bc605807ff", "ffe01946bdbe60d9661d807ff", "ffe018e685956d5b7661807ff", "ffe018f6f9aa68d95691807ff", "ffe01ba6b1bd6e1ae69d807ff", "ffe018261d8a6e5936e1807ff", "ffe01b66a1b767da6689807ff", "ffe01a66a9a4681b46ad807ff",
+    "ffe01876cd94639b46d9807ff", "ffe0186629976a19867d807ff", "ffe018b60d966e1a760d807ff", "ffe018c6d19e6b192629807ff", "ffe019f6c98f681886b9807ff", "ffe0189615a4619a36ed807ff", "ffe01ba60daf691ad6cd807ff"
+];
+
+const CODES_TAGSTANDARD41H12 = [
+    "de002f87d26156f800d20", "de802f87caedb0f9015c8", "dec06fa7532d74fa01540", "df406fa45ba1f4f900d88", "df804fb4426990f801b00", "df404f955aed56fa003f0", "dfc04f955365d2fb01b78", "df006f96cba932f800bb0", "dfc02fb6d22976f901338", "df402fb7dae590fa007d0",
+    "df800fa7cb6514fb01f58", "e0000f8453add4f801f90", "e0c00f845a21b0fb00718", "e0006fa55b6df6f800f68", "e0c06fa5d3a512f901060", "e0004fb6ca2156fa000a8", "e0804f96d2e9d2fb01820", "e1002fb45a2990fa01488", "e1c02fb452e110f900c00", "e1402fb54b65d6f9014f0",
+    "e1400f86c22d36fb01cb0", "e1806fa6d36912f9012d0", "e1006fa7cbedd4fa00258", "e1c06fa74225d4f900a90", "e2004f945aa930f801a18", "e2404f954be572fb01a68", "e2802fb5d22d12f800ea0", "e2002fb6caa9d6f901628", "e2c02fb6c36132fa006c0", "e3404fa45b21d4fa011f8",
+    "e3806fa443e954f900970", "e3c06f85d2a5f6fa00130", "e3004f96cb2972fb019d8", "e3804f96c3e192f800d50", "e3802fb742ad30fa01510", "e4002fb44b21b0f900de8", "e4c02f9453e174f801d60", "e4000f85426910fb003a8", "e4004fa5daad96fb01b20", "e4806f86d269f6fa00388",
+    "e4c06f87432d90f801ff0", "e5000fb45ba954fb00778", "e5c00fb4526130fa017b0", "e5002f96dba192fa000d8", "e5c02f96c26196fb01850", "e5004fa75b25b0fb00010", "e6806f8452e190f801ca8", "e6406f85cb2556fa00420", "e6c02fa5d3add2fb01cc8", "e6000fb6da61b2f800c40",
+    "e6400f975b2d90fa01200", "e6802f9753a510f900af0", "e7402f944a2154f801a78", "e7804fa4436974fa01238", "e7004fa5cba5f6f800ad0", "e7c04f85d22d92f901658", "e7006f86cae956fa00690", "e7402fa75bad30f801ee0", "e8400f95cbadd6f9011c0", "e8406fb6c369f6f800908",
+    "e8404f875a2554fa01570", "e9802fa453e1f4fb005d8", "e9402fa5ca2df2fb01d50", "e9000f96db61d6f901310", "e9c06fb74b6910fb00720", "ea406f9453e9d4fa017c8", "ea804f84d221d4f900f40", "ea404f85caad32f901788", "ea002fa6dbe172fb01ff0", "eac02fa6c26912f8008f8",
+    "ea800f97532530fa010b8", "eb000f944be9b0f900830", "eb806fb4daa512fa00450", "ebc06f95dbe956f800c10", "eb804f8642a1f6fa01460", "ebc00fa753e590f801a20", "ec002fa44a61d4fb002c8", "ecc02f84d2a930fa01240", "ec402f85db25b2f800a88", "ec800f95c3e576f901200",
+    "ecc04fb5da6912fa006f0", "ecc06f974a69f4fa016d0", "ed800fa4d32990f801990", "ed400fa5cbad56fa00118", "ed002f86dae9b2f800968", "edc02f86432976fb001a0", "ed004fb7526d90f900dc0", "edc04fb74ae954f801d48", "ee406f95c22d76f800df8", "eec06f95cae192f901370",
+    "ee802f8752e574fb00350", "ef806f964a2d90fb00028", "ef402fb752ed54fa010c0", "f0000fa4cba930f801880", "f1006f94c22154fa01210", "f1802fb4daadd6f800ae8", "f1400f874b65d4fb00640", "f1006fa753ed30fa01688", "f2004f95c3ed96fb019b0", "f2c04f95ca61d6f800938",
+    "f2002fb652a932fb001d0", "f2402fb743e574f900990", "f3000f84caa9d4fb005e0", "f3c04fa4dbedb2f800da0", "f3006fa5c26df6f901528", "f3804f964bed54f801b80", "f4000f864b21b2f801f50", "f4c06f87db2154f8018e0", "f5406f84c3a9b0fb00068", "f5c00fb54b2992fb004c0",
+    "f5402f9742edb0f801c08", "f6c00f97dba9d4f900e60", "f7004fa553a512f801940", "f7c04fa54a2156fb00188", "f7404f8652e9b2fa01100", "f8800fb4cb65d6f800dd0", "f8002f9642a1f6f900d18", "f8004fa7c225b0fa013a0", "f9404f84c369f4f801bc0", "f9800f965be5f4fa01770",
+    "f9802f97caa110f8018b0", "fa406fb4cbed52fb018d0", "fa802fa65a65d4f801c68", "fac02f87db29f4fa01428", "fbc04fb452add6fa01280", "fbc00fa7dba954f801ed8", "fc402f85532d76f801e10", "fcc02f855ba192fb001e8", "fc000f964261d6fa01160", "fc006fb7cba174fb001c8",
+    "fd000fa553adb2fa015f0", "fe406f964b65b0fa01728", "fe800fa6dbad30f900fc0", "ff002f84d36154fa01088", "00800fa44a2d92fa012e0", "00c00f855b61d6f801aa0", "00406fa6da2d74fa012c0", "01c02fb553e112fa01130", "01800f86daadd4f801950", "01400f87d32530fb00198",
+    "02406fa45aa512fb00560", "02004f955be956f900d20", "02c04f95526132f801dc8", "02404f96caa5f4fb00540", "04802fb443ad56fb000a8", "04006fa7cae954f900cf0", "05c00fb5536156fb00258", "05402f97dae174f801ae0", "07802f9452a592fa015d8", "07c04f86d36df4f900d60",
+    "08c00f95d22992fa01700", "08802f96c325d4f801f78", "09800fb6c3e510fa01460", "0a006fb453edb2f900c40", "0b406fb6c26d10fb001a0", "0b004f875b2154f9019c0", "0c400fa45a6df6fa01180", "0cc02f85d3a956fb00570", "0c800f96c2edb0f900d30", "0d004f85cba176fa01360",
+    "0d002f875ba9b4f800740", "0dc02f875221b0f901f88", "0f802f8453ed32f801ce8", "11404fb4426532f900968", "11402fb6d265d4f900d48", "11c00f8753a114f8003f8", "13000f85dba192f801828", "13c00f85c261d6fb000c0", "13006fa65325b0f901880", "13804f975ae592f900c70",
+    "14402f96d36d90f801a98", "15802fb64a2974f901ef0", "15002fb742a190fa00978", "16402f9443edd6f900938", "16404fa5c36992fa01590", "16406f86522554fa00de0", "17400fb4c22d92fb003c0", "17802f94daa956fa01348", "17004fa652a594f800770", "18804fa7daa512f801cc0",
+    "19c04f84dbe932fa01480", "1a006f8742e110fb011c8", "1b800fb4ca6132fb00100", "1b000f95d2e1f6fa011f0", "1b006fb65a21d4fb01538", "1b406fb74b65b2f801d58", "1d400fa652ad54fa00838", "1dc00fa65b61b0fb010d0", "1dc02f87da2d76f801890", "1e402f84d2a592fb00418",
+    "1ec06f9653e110f901a48", "1f400fa4d32532f900af8", "1fc00fa4cbe1f6f801a70", "21004fb4ca69f6f900db0", "21406f964a6130f901b90", "21c02fb652e1f4fa00b18", "21000fa7c32910fb017e0", "22802f84cae932fb00728", "22004f965ae9d4fb01088", "22404f97cbadb2f8018f0",
+    "25406f855aadb0fa00998", "27c00fb442a9b6f800790", "28c06f84432912fa00c88", "29806f8552e510fa00e68", "29c02fa6d3a934f800628", "29800fb7c2e5f6fb00648", "2a002f954a25d4fa009f8", "2bc02fa44229f6fb015e8", "2d802fa7422d92fa00a00", "2e402f845aa956fb012f0",
+    "2e804f8742ad72f8006e0", "2f402f86db2130f901948", "30006f9453a932fb015b8", "32802f85c3a590f901c50", "32004fb6c2e930fb01410", "32806f974a2912fb012a8", "33c02fb45b6554f901ac8", "33800f85d22df4fb01288", "33406fa7522536f8006b0", "34004f94536976fa00ed0",
+    "34c02fb6cbe576fa01168", "34800f8752a592fa00d28", "35400f844b6156fb015c0", "35004f96d3e150f800370", "36000f85caad54fb01710", "36806fa64aa596f8000a0", "37000f874b2532fa00c30", "37004fa753a5f6fb014d8", "38802f975a61d6f901e40", "39806f864badb2f9019d0",
+    "3a000fb44369d2f800518", "3a804fa64a25d6fb01348", "3ec06f9752e196f800578", "3f802fa5cae970f800558", "41804fb4d2ed30fa008d0", "41c04fb543a114f801490", "41006f965a2d12fa00c18", "41806f9642edd6fb014e0", "41c02fb7d3a9b2f901ca0", "44804f94d3ed54fb01588",
+    "45000f84d321b2fb01358", "45c00f84cbed70f800390", "46800f855b2170f8010f0", "46404fa65a6d92fb014b0", "46c06f87d3a932fa00c58", "47402f97cb29f6fa00ac0", "48806fa4c36530fa00ef8", "48800fb65365d6fb011d8", "49c04fa542e930fa01d20", "4bc00f96d22d16f800440",
+    "4c402fa7cb2976fb01218", "4dc00f9442ad54fa01ea0", "4f406f945325d4fb00b20", "50c06f955b6532fb01098", "51806f96daa932fb01278", "54004fb54261f0f8013e8", "54c04f95daa576fa00b60", "55000fa44b2570f900788", "56802fb45a61b0fa01c10", "57c02f975ba5d0f900190",
+    "59802f945b69d0f900370", "59804fa5daa5f6fb013d8", "59c06f874aad34f9007e8", "5a802f96cbe9b2fa00848", "5d000fb4426554fb009b0", "60000f94436d10fa01c28", "61806f9753e590fb009c8", "62802f865aa1d2f8015b0", "62804fb75265f0f900558", "64c04f9643a9b6f801038",
+    "66404fa75b6df4fb00e98", "67406fa4ca2950f9001e8", "67004f95db6532fa009a8", "6a406f84cb2914f801478", "6d804f87d22d90fa01f38", "6ec00f97c225b4f9000a8", "73c02fb6db2d90fa01830", "75406fa7c2edb4f900690", "77002fb7d36530fa01b10", "78806fa5da2132fb00f40",
+    "79800f86c32136f801498", "7b806f85db2156fa01990", "7d402fa4522974fb01bd8", "7d400f96d221b2fa01fe8", "7d804fa74a2950f800828", "7f804f85daa932fb00ae8", "81800f96ca6d10fa01b28", "82400fa6d26136f900730", "84c00f845b6d96f9002f8", "84004fb6db6570f9002d8",
+    "84806f9752e150f800e10", "85c02fb4d3ad32fb00e60", "85400f86d36952f8011c8", "86004fb44be512fa01d78", "86c02fb6422d94f901390", "87400f8443e934f800b68", "89400fb5dbe192fb00ac0", "89000f8743a574fb01af8", "8d006f84ca2d92fa018c8", "8dc00f9652a594f901478",
+    "8d006fb753e9d4fb01c38", "8e800f97d22994f9016c0", "8fc06fb54aa5f4fb01e70", "8f804f8653e5d0f901130", "8f802fa7d2a930fb01950", "90002fa4db25f2f900198", "90c02fa4c3e516f801510", "95402fb5522996f800d30", "98c02fb44aa936f800c20", "9a004f96436554fb01df8",
+    "a0800f955aed34f800bb8", "a1c00fa5db2dd0fa000a0", "a5404f945b6996fa003a0", "a5c02fb5d2adb4f901348", "a7000fa443e516f9014a0", "a9004f95cbadb0fb01988", "a9802fb6c369d0fa00578", "aa000f8442edf2fa005d0", "aa006fa5ca2dd0f901318", "aac06f85d2ed34fa003e0",
+    "ab006f875aadb6f800838", "abc06f87536572f9010d0", "ad000fb6da6950f800eb8", "b1c04f85c36534fa00438", "b4800f97426572f800b78", "b7c00f855325f0f801a90", "b7406fa6526950fa016e0", "b8000fa64a2134f9009f8", "c1004f8552ed34fb00220", "c5806f95d2a194fb00480",
+    "c5000fa7d265b6f901470", "c9002f84422136f801b48", "ca804f9742a9b6f900c48", "cd404fa5cb21b4fa015b0", "cd800fb753a1d2f801b18", "ce004fa6caedd6fb01f48", "d1406fb5c2a9f0fb006d8", "d3802fa5c3e194fb00790", "d6806f975b6534f8019d8", "d9802fb7da2dd0fb00440",
+    "dd804fa4dae9b4fb003a8", "dd006f86526d96fb00740", "e0c02fa65be972f900e18", "e3802fa55be552fa01080", "e6002fa5422170fb01118", "ec404fa45ba990f800368", "f0006f86cb6916fa01500", "f2006f844be150fa00fc0", "f3c00fa5d3adb6fa01418", "f4806fb4db2572fa01280",
+    "fb802fb65ba5b0f800388", "fc806fa4da2d52f801f38", "fcc06fa5cb6172fa01758", "00806f865be550f901b60", "05002fa4d2e150fb01580", "05404fb65b6d14f901b30", "07404fb4cbed36fa01008", "08402f8542a5d2fb01260", "0c400f854225b6fa00828", "0f800fb6d32d14fb01368",
+    "10c04f86d3adb4f901fb8", "1c806fa5db6d54f800290", "1f004f9743a130f801738", "20806f875ae5d6f8004c8", "26004f85d26176f8004a8", "26c02f87daad36fa00a00", "29800fa54badb4fa01b50", "2b002f85c3e1b2f8004d8", "2cc00f855aa554f900688", "2f404fa55bad10f801018",
+    "31c06f8443a972fa01a10", "38002fa54aed10f9003d0", "39002f87db6d52fa008f0", "3d802fb5db2914fb00bf0", "42800fb75b6176f900300", "45804f84db2dd0fb00ab0", "45806f85ca6174f9002d0", "45402fa743a5d6f900618", "47800f95cae9f0fa01d50", "4bc00fa4cb2574f900658",
+    "50802fb5522110f8009b0", "52406f87caa972fa01f10", "54000fb64a6db2f900250", "5a402f854b29b0f800e98", "5c806f944ba934fb01b18", "63400fb542e974f800c38", "65406fb45ae974fa00130", "78804f85432d96fb01ee8", "7a400fa4da61f4fa00590", "7fc04f944aadf6f9015b0",
+    "7f402fb64269d6f800b58", "80c00fb6db2d94fb01888", "87c00f975aa130fb006c0", "8fc04f94d2ad12f901720", "9b806fb4cb6192fa00270", "9f402fb7c329d4fa014e0", "a1c02fb4cb6956f800ed8", "a4c04fa55be530f8018f0", "a5400fb54321f6f801c18", "a6406f8543a132fa016f8",
+    "a6000fb642edf4f801eb8", "ab802fa7ca6d56f9011f8", "afc04f95d3ad74f900c88", "b6006f85cbadf4fa01168", "ba004f85db6590fb00620", "ba402fa74b6576fa01600", "bb004f874be5d6f801de0", "c0400f85db6d54f900988", "c0002f864a21f4fb011f0", "c8400fb5422510fb014b0",
+    "cf400fa443a1b2f901ec0", "d6004fa45aedf4fa00b60", "dac06fb4daa154fa00dc0", "dcc02fa5c26174fb01080", "ddc02f8752e912fa00e20", "f7404fa7da6510fb01168", "02404f97522d54fa01d18", "13406f954a2152f9007d0", "2c002f94526552f801318", "32802f865b6970fa00000",
+    "3e004f84db69f2f801278", "46402fb6d22114f800868", "52804f85ca6970f800a08", "54000fa4d321d2f800d40", "5ec04f8552a1f0fb00598", "62004f864aed52fa00168", "6ac06f85db2d32fb018c0", "75006f95daa5f2f901468", "87406fa7c3ad94fb007e8", "8cc02f97cbe914fa01730",
+    "9b404fa75b2934fa00b38", "a0800f975369b4fb01388", "aec00fb45b2152f901e00", "b2c00f96caa9b0f800250", "b5406f97dae536fa01770", "b6002f86d3a5b4fa00890", "c3802fa65321d0fa01d10", "c8c04fb5ca6970f9019f8", "cc806fa54ba9d4f8016b0", "d3002f94c261b2f8005a0",
+    "d6400fa643e994fa01ee8", "d7406f964a6db6f901978", "d9406f944aa590f900780", "dac04f9453a5f0fa01818", "dc800f845a2df0fb00ee8", "dc004f97db6912f800588", "dd802fb452ad30f900578", "e7800f944265d4f801598", "e8004fb6d2e5b6fb01738", "ed802fb5cbed96fa00fc8",
+    "ee406f85d3e1b4fa01830", "f0400fb4d32554f9006b0", "f0402f96432d92f801190", "f1002f9752e192f801370", "f4806fb653e1b6fb00aa8", "ffc02f94532990f800e30", "0a800fa752a534fb01de8", "21c06f85536116fb01ce0", "22c02f94522556fa00280", "25c02fa7c2e9d4fa00088",
+    "3fc00f87ca2d92f800cc0", "4c006f96d3a190f900d60", "4dc04fb6caa572fb01b38", "5b000fa6d369f4fb00168", "61c02fb4c3ad30f801d68", "72800f87d36132fb004f0", "7c800f95caad32fa01070", "7f002f845265b0f9019e0", "84000f86c265d6fb00518", "84404fa65aa936f8005e0",
+    "85800f874a6534f800730", "87804fa5c36d92fa012f8", "8d802fa64261f2f800650", "93400f854aad32fb01150", "95802fb6cb2554fa00860", "a1006f95da2172f800240", "af804fb65b61b4f8014e0", "d0c06f95ca6994f9005f0", "ea406fb7d3e9b2fb00bb8", "ee806fb75ba510fb01d58",
+    "08c00f854ae512fb01d80", "0d002f97ca65b0fb01dc0", "10804f87522570fa01210", "12002fa7ca6534f800d18", "1d800fb5dae152f800bb0", "1fc06fb5c3e936f800c38", "4c400fb64aa9b4f9018d8", "51804f85526dd0f901880", "5ac04fa5dba9b4f901bc0", "5b402f96d229d0fb010d0",
+    "5c006fa442a196f901c68", "65800fa75be936f901840", "67800fa5ca6994fb016a0", "6fc06f84c26d50fb01740", "78402f84cae514f901de0", "92400f975be550fa01f40", "a4804f87db6190f9001e8", "b3004f86db6d94fa01e58", "df802fb4cbadf4f9017a8", "f6400f955ae154fa01108",
+    "fac04fb6ca69d6fa00658", "0bc02f87cb2d54fb003e0", "22c02f96daed90f900aa8", "3e400fa7cbe130fb01320", "5d400fa65a6194f9007b0", "83400f865a6576fa01a90", "93c00f86dae952f9001f0", "94006f96cae172f8015e0", "a5800f84d361f4fb01f90", "a8000f84cbe154fb01980",
+    "bf404f86cae534f901418", "f9c02f97d3e1b6fa015a0", "fe404f86da2df2f8019b0", "0e406fb5db6df2fa01560", "0f804fa74a65d0fb01098", "16804fb552a536fb01288", "18004f94dbe994fa00dc0", "27c06f944be572fa00940", "50002f945225d6f8015a8", "59402fb45be9b2f801618",
+    "6e802fb6da2532f9005f0", "93000fb4c36df0fb01b18", "97806fb6c3e956f901300", "9f006fa74b2d90f801ed0", "b7802fa45b2d76f801fc0", "b8004f855225b2f900c58", "ca402f86cbedd4f801b70", "d5802f94da6912f801fc0", "2c404f84ca6910fb008b8", "32400f845a21b4f901450",
+    "3f002fa5c22556fb00b18", "45004f965ba550f8008c8", "62c00f85dbadf0f901538", "63000fa6c2ed34f800f48", "6a800fb4d3a116f901258", "8c400fb44be550f900f18", "a6800fa74b2570fb014c0", "b1800f97436d14fa00ea0", "bf802f954a2952fa00848", "16804fb75b2db0fa002a0",
+    "24800f94daa1d4fa00720", "3c406fa7c2e594fb01b88", "63c00fb44a2932fb00258", "77402fa5ca6d54fb00270", "8f800fa6cae532f900870", "ab006fb44aa914f8011c0", "bfc04f95dbe912fb011a8", "d2802fb6d3a554fa01a88", "fc802fa5526590fb01938", "19406f87caa136fa00288",
+    "2c002f94426594f900fa0", "31c04fb6432196f9008a8", "60800f954329f6f800460", "abc00fb4da69b4fb00f60", "ae404fa7c221d2fb00de0", "c6802fa5c32532f900278", "d9802f855a2132fa00038", "46c00f9542add6fb01110", "9b400f9543a514f800ac8", "b1402fb6532d52fa00520",
+    "dc002fa6532916fb004a8", "e6c00f864b6570f9008f8", "e8c00fb7c361b4fb001d0", "f8406f86d3e550fa015a8", "15406fa7d3e552f801ed8", "35802f87c3e972fa00d90", "89404f97dae516fb00a38", "8b804f9452e1d6f800908", "98406f97426576f901430", "b8c02f85c229b0f801e78",
+    "e7806fb6536550f800390", "f1400fb7db2110fa00bc8", "06004fa7432150f9007f8", "41800f85536934f800ed0", "55804f94c3a170f901248", "5b800f94c3a990fb019f8", "5b400f95ca65d2f900170", "66c00fb7cb6970fa00350", "94c02fb6c36970f801bc0", "9f004fb7526db6fa01020",
+    "c1c02f85c2a9d0fa00da8", "cfc06fb4c36114f901ef0", "d2004f8542a110f9000a0", "d7004f964be9d2fb01018", "dac00fb6c32196f901db0", "dd400f96dba136f901ca0", "ea006fa442e930f900598", "07400f855a61b2f801608", "13806f9753edb2f8017c8", "2ec02f95cb2114fb01c40",
+    "5dc06f87536d10f9009d0", "7d002fb55a61b2fb005f8", "88806f975b6d76f900fd8", "b6000f94d22996f800758", "c7404f844aa5f4fa01c98", "0bc00fa7c3e9d4fb01b30", "39006f85426d14fa01318", "3e806fb5c2a114f801b38", "54c02fb64be116fb004f8", "70404fb4d3a150fa00928",
+    "80c00fa7db6170fa00b28", "a1c04fb7c3edf2f901a50", "a3c06f96c32134fb00dd0", "af004f86db6950fb00860", "b1000f974aad76f9006c0", "c0800f955aa970fb01a60", "d9c04f95ca6d52fa01a00", "da006fa5d22174f800e18", "10006f864b6d54fb00490", "38006f97d32576fa01088",
+    "39406f94c26192f801cf0", "46002fa7c265f6fa01398", "62402fa7d2a9f6f901a58", "6b404fb7ca6510f901cb8", "bec06fa75be952fa00160", "e0c06fa6cb69d6fb01c68", "e4802fb44a69f0f801b18", "fb000f955b25d2fa016c8", "81c02fa642a112f800f60", "95400fa7c2a574f800b58",
+    "ad000fb753e174fa011b0", "d4004f86432974fa00c48", "0ac02fb6dba590fa00fc8", "35c04f85caadb4f900260", "6ac02f85d26914f901388", "71406f87d2a9f2fa00440", "ae404fb4526572fa010f0", "c9404f855b65b4f901e60", "ddc04f864a2576f800618", "52406f96532190fb00188",
+    "56002f84ca29d2fb01c28", "6e006f875aa132fb00008", "c2404f84d2ad76fb01610", "0f800f864ba996f901388", "5ec06f954a21d0fb01200", "86402f94c32db4f901870", "a5804f964ba5b4fa01af0", "fb404fa55a2130f900cc0", "07406fa6c3a5f2fb01950", "16002f8442edb0f900ef0",
+    "7a806f9442ad30fa01ce8", "7f406f86ca2d92fb01298", "d6c04f875a6572f901670", "e4004fa4cbe9b6f901070", "15000fb453ad74f8005d0", "1f004fb5caadf2f900dc8", "7e006fb7ca29b2f8011c8", "c2006fb4ca2d32fa00328", "e3402f85d32176fb00298", "28c02fb753a5b0fa01868",
+    "c6406fb75a6934fa00c00", "fbc06f965b6df2fa00938", "3f002fa64ba176f901710", "55402fb44ba5b6fb01c88", "5a406fb75329f4f900af0", "aec06fb4d3a954fa00b68", "d0002fa6d3e9d6f901988", "e7802f87d3e150f801450", "75006f87526110f8004b8", "c0804fb7c2a5d0fb00f50",
+    "00006f95dba5d4f9016b0", "25804f975229b2f801bd8", "2a800fb5d3e1b0f900da0", "ba400f87cae992fb00c28", "37c04f84c2add0fa00d30", "8ac04f864be190fa004c0", "91006f954aad50fb01e50", "e8c04fa45aed56f9009c0", "f9404fa75be150f8000b0", "3f002f96ca6d16f800390",
+    "4d004fa4d3ed34f8016a0", "8ec00fb5db6554fb01ae0", "b8804fb6522d96f801db8", "ba404fb5cb6134f900ff0", "0a000f974ae1d0fb00b08", "56806f855bad76fa00590", "bcc06fb5d3e1b0fa00b80", "d3402f84da6510fa00a88", "e8c00f864aa912fb00910", "0dc06f8642a5b4f800bd0",
+    "b6c06fb6cbad16fb014e0", "78800f844b2914f801240", "9e802fa6d3adf0f801310", "36c00fa6da29d0fa00ba0", "a0806fa4d3ed76f8011f0", "b2c02fb6ca6174f901440", "e8002f974ae992fb007c0", "06404fa6db6192f801b28", "cc804f96532150f901be8", "cdc00fa75ba5f6fa00e88",
+    "e8000fb7d32dd2f8003d8", "ebc02fa55ae954fb00aa8", "3c400fb55a6172f800c48", "82c00f96c3ad72fa01090", "ac006fa6d321f2f901a48", "ca404fb5432176f900428", "1c804fb45321f4f900a18", "6a802f9443a132f901d70", "8f802fa542e134f801008", "a1806f9652a952f9005c8",
+    "b4802f844321d0f800a60", "ec000fb45be136fa00218", "4b800f87dae134fa00ca0", "e3002fb7c2a110fb004c8", "f4c04fa5c3ed54f801e20", "3bc02fa442e9f0f900210", "7fc06f945a2d94f901348", "cec02fa7dae970fa01698", "46004f86cba1d6f9000d8", "83406f84ca61b6fb01fa0",
+    "dec00fa74ba134f8010a0", "27804fa75329b2fb01e20", "de804f94cbe572fa00af8", "27002fa4c269f6fa00500", "ab004f8752a516f900780", "54804fb7d225f4f800430", "83402fb4caad76fa01d60", "84004f94cb2db6f8017b0", "9c804f845ae1b6f9015f0", "79404fa64ba116f801bf8",
+    "e5006f95d2e910f8010e0", "01004f86da69b2f8011a0", "07400fa6ca6172fa01d48", "4ac02fb6cbedb6fb01f20", "83c00f9553ad92fa00c00", "3f402f87536114fa00a60", "52000fa55a65d0fb017e0", "a8004fa7c3e550f901610", "1a802f96d32136f901bd0", "53006f975b65f6f9000c0",
+    "1b802f865ae1f2f9006e0", "2ec00f85d2a556fa01ce0", "9c800f97cbe5b4fb00768", "04404fa5c36d50fa00360", "5d006fb4c36d16f801a08", "bd806f97c3ed50f800b18", "fb402fb7432154fb00e30", "2dc02f96536d96f801240", "15006fa55a2d54f9017a0", "85404f95d3e9f6fb00718",
+    "3c406f96cae536f8008d8", "af000fa45b6196fa01d18", "ca802f9542e954fa000f8", "f0c06f96da65b0f8009e0", "f1802fa4426154f801dc0", "54c06f94db6134f8004a8", "b8000fa45be9f2f800bf0", "b9002f955a6dd4f801990", "d6404f955b2110f901a88", "83806f87426d70f801ea0",
+    "a0400fb55a6936fb000c8", "cbc06f944bed14f901928", "21004fb4cb25b2f900660", "c3004fb65be9f0f900690", "3b802f84c26d12fb01838", "a4402f94d2a130f9005d0", "b0006fa55ae992f801440", "16000f86432592fa01290", "4e004f84522db2fa00c70", "a9406fa5c36d36f801440",
+    "fc402fb4daa570f801ef0", "04000fb54aa170fa00890", "10400fb54369f0fb01648", "24000fb64ba136f901ea8", "50404f84cb2d76fa01ea0", "eb400f85d3e936fb010e0", "23806fb7caa534fa00568", "bbc04fa5ca6d76fa01fd0", "d4c00fa5436d12fb01f68", "7f000f945a2db2fb01f18",
+    "36000f94d26196fb008b8", "dbc06fa55ae5b2f9000d8", "cd006fb6db65d2f8013a8", "ec002f95436934f801bf0", "fc406fb652a9d2f801828", "0fc04f87cb6970f801b78", "37800f855bed94fb015b8", "cf800f86c32990fb00518", "02802fb5c36d12fb00560", "83402fb64be9b6f8008e0",
+    "f4400fb45ae5b4f900598", "87400f8653a114fb01da8", "9e004fa743a9f2fb01c70", "e1c06fb75325f6fa01600", "94800f865a6552f800d90", "7f404fa4cb6912fa007a8", "c5804f84d3e930fb01570", "4a806fa7d3ed10fa011d0", "ce806fb6c26d72fa00c60", "02004fa6da29d2fa00778",
+    "c7004f96cb61f4fa005d0", "fd402fa65325f6fb00278", "47804fa65aa954f800e10", "53400f874361d4f901388", "4e400fb752a194fb00200", "5fc06f87d3a516f9015b0", "18802f975a6d30f800888", "7c004fa7d36512f900b58", "e4000f94d26d72f900090", "03806fb4d2ed94f901270",
+    "69006f85cb6112f900278", "9a802f954be154f900f50", "9dc00fa7db6192fa00538", "37406fa7d26932fb00f18", "73002f94caa572f8009f0", "c6c06fa4cba9b0fb00e38", "87800f96432db0f9001e8", "b1802fa6d26152fb00688", "f9800fa5da6d30f901628", "16000f94536932f801800",
+    "ccc06fa7d22530f801918", "b4802f84cae514fa01488", "3a006fa75ba156f800d88", "ef404f96c3a9d2f801290", "0c806f97da2db6f900078", "2bc04f845aa1d2fa00fc8", "32c02f954b25d0f801358", "df802fb44ba590fb00a58", "5f802f84d32172f900e20", "83002fb45265b4fb01188",
+    "58004fb54aed74fb01140", "a3406fb653e156fb00ef8", "0b000f94cbad50f900bd0", "e0c04f844be932fa013b0", "e8c04f94d2a112f801e90", "45802fa54a2996f900338", "22404fa7c3ad72fb00520", "8e002fa54ba956fb00368", "25002fa4c2e576fb00e70", "82006f9553e5b2fb012a0",
+    "24c06fb74aa5f2f900ae8", "08802f86db29d2f901d80", "81004fa7ca2116fb00050", "af802fb5c3ad92f801738", "a7400f87c3edb6f801d58", "f3c06fb5caad90f8015c8", "08400fa543a976f901580", "a5002fa5cb6d70fa01810", "99002f94d2e516f9004a8", "18806f84da2d52fa00140",
+    "6a404f945ae132fb006e0", "0a406fb75a25d6f801790", "c8000f94cbe9b6f900f98", "c2402fa64b65f0fa004a8", "db406fa5cbed70f800888", "fbc06fa5d26134fb00670", "91402fa45b2d70f801a20", "ee804f9743a5f4f901778", "1b406fa4c22114fa01848", "ee806fa5c3a590fa01008",
+    "77c06fb55aa194fa000b8", "3b004fa7db2db0f900578", "60800fa64b2594f801e18", "13c06fb5432590fa00910", "58002f875229d6fa01c18", "2e806fa652e1d0fa003e8", "15400f87d2a550fb01a80", "06002f97ca6550f9013a0", "b1000fb643a5f2f8008d8", "c6404fb453e950f801cd0",
+    "77804f95c32112fa01018", "f5c02f84caad12fa01ba8", "67c00fb753ad30fb00b28", "48406f955ae1d0fb008e8", "64800fa5d2e950f9010d8", "81c00f94426934fb005a8", "e1802f85da6974fa018c8", "8ac06f86c3a5d2f800b18", "6ec02fb4522112fa01508", "f1000fa4daed56fb01a50",
+    "45802fa65b6512fb003e8", "a2006fb7c3a930f9011f8", "a7802f975b2194fb00f00", "4ec00f86c2e1d2fa00108", "35404f94526d30fb00770", "1fc02fa452e112fa00940", "25400fa4d2a536f801118", "31006f85d2a116fa017e8", "ce006fb452e5d6fa01930", "c5404fa5d261d4fb00830",
+    "ecc02fb6db6570fb01c08", "51c00f97db6916fb019d0", "f4006fa5dbe1d0f900ee8", "bc806fb4d2ad16fb002f8", "f6c00fb4d3a516f901f28", "61406fb5c22512f800888", "4b004f954a61b0fb011a8", "94000fa7536192fb00a60", "40800f97daa114f9005d0", "48004fb6c2e952f901048",
+    "bcc02fb7432db4fb00ff8", "92004fb45321f2f801780", "64804fa5536532fa00220", "65006f974a6d94f9008b0", "0b806f96dbe5f4fb001d8", "88000f95dbe174fa00ef0", "c4000f84db2194f900c90", "f1804fb7d26d36f801c00", "b3402f85ca6170fa00d00", "13406fb64ba174fa00980",
+    "5cc00fa7536df6f9005e8", "97c02fb5db6512f801c30", "27c04f864265b6f901ec0", "b9806f86c22130f900e10", "a7406fb4c2e114fb01838", "50006f954a25b2fb00950", "bb404fa45be1d6f901658", "eec04fa4db6174f900ea8", "bd404fb55aed50f900ad8", "f5004f955be9f4f9014a0",
+    "a2402f96cae172f8002b8", "ee806f95cae134fa00228", "f8406fb7ca2972f800ad0", "1d806fb6cbe116fa00910", "2ec00fa5dae5d2f901b98", "bc802fb4dae114f900560", "47400f965a2df6f9007e8", "7cc00f9652a1b2f901a50", "74804f94436510f9010f8", "fe802fa7d3e172f8002b0",
+    "35406fa45aed14f801cd0", "fa800fa4da2d76fa00760", "0f402fa64aad90f800528", "49406f94536d96f900588", "83802f85caed92f8008b0", "3c404f97cba9b4fa00e20", "02c06fb7d329b6fb01750", "5ac02f94c2e190fb00f40", "75c04fa5c3e5f6f9009a8", "35406f94d3e510f9016a0",
+    "ba804f945b6536f8000b0", "76404f875229f6f900c68", "18002f875aa152fb00f70", "41c06fa652e5d2f800d90", "41804f945a2150fb017f0", "6dc02f85c3ad90fa015d8", "dc006fa4daa9f0fb01840", "7e006f87532d90fa005e8", "82006f84dbe154fa01428", "1b002fa7d3a534f901648",
+    "45c00fb553ed94f900d70", "12002fa5caa174f900228", "94404fa55ae992f901be8", "b7402fb74a6196fb00d68", "8e404f845a2db2f9012c0", "88804f944a6910f800e58", "ee402f965225b6fb016b0", "43802fb4c26112f801458", "c5006f87c32df4fb01040", "14c02f85cb65f0fa00ac8",
+    "93804fa5d32156fa00ab8", "c5002fb54b2514fa01038", "1b402fb6cb6d56fb015c8", "27c04fa6d3e510fb00538", "2a000f95ca2d36fb00ec8", "ee406f87ca6930f900c70", "fac06fb5d2e9f6f801368", "77800f86436536fb01ba8", "aac06f85dbe1f6f901dd8", "c2c02fb642e5b2fb00070",
+    "42004fb7db6932fb00a68", "b1400f87536910fa01d68", "38806fa4cae5f2f901270", "c5404f974b6d74f800100", "d1400f864be5f2f901490", "c6404fb752e530fb019b0", "04c00fa65aedf0f900f80", "1ec04fa74ba5d4f900270", "3d000f864b69d2fb00a98", "39404fa5ca25d0f801878",
+    "7cc00f85c22dd4fb00f98", "50004f96d3ed34fb01860", "d6c02fb6d26d10fb01e20", "0dc00fb74be114fb00e90", "66000fb5dae570f801160", "ac004fa6daa576f900478", "d8002fb5d3a5b6fb01b10", "6b800fb7da2190fa006f8", "a3c00fb5cbe972fb007b0", "a8004f87dbedb0f8017e0",
+    "29004fa4c269b2fa01628", "b0c02fa44aed52fb004f0", "5cc02fb4d2e932fa00088", "dc402fa74b21d0f801a78", "f4c06fb7d26d12fb001c0", "09006f875265d4f900250", "e6406f86d26532f901188", "99400f85dbad52f801d48", "1bc06fa5d2a1b0fa00178", "ff400fa6c3ed94fa00180",
+    "dfc00fa652e9f2f801858", "a9c06fa552a176fb00040", "7c804f97dae970f901438", "56002fb5432dd0f801cb0", "05c06fb65b2dd4f8001e8", "90806fb7426df4fa00b98", "e4c02fa45a2116f801cd8", "2f000fb5c3e110fa01eb8", "ccc06f84cb6916fb00398", "0a806f94ca2174f9007e0",
+    "c8806f96c225b2f9010b0", "74402fb7cb6110f9017d0", "90804fa75bed16fb00778", "81000fb64a6db6fa00ff8", "4c000fb753a9d2fb00df8", "dfc02fb542e552f800b28", "94c02f8742e536f800ec0", "5b404fb6d26d94f800970", "a7c04f87d3ad52fa01368", "19804fb5d3a9b2fa01f38",
+    "89806fa5da61b0fb01510", "e1404fa542ad14fa018f8", "64004f965ae910fa01ba0", "f5c04fb64b2d72f801ab8", "a3802fb55b21f2f801e70", "93804fb6c36dd2fa01ca0", "ce000f85cba974fb01e88", "3e002f85dbed34fa01e38", "0a804fb7cb6db4fb011e0", "14802fb5c2e130f9012f0",
+    "3a400f95ca2590fa00f10", "4f802fb75ae592fb01620", "ac002fa7caad34fa00550", "3d404f8653a976f8014a8", "ff002fb6c3e950f801da8", "0f806f86ca29b0fa00258", "56c06fa5432930fa01bc8", "44000f9752ad10f900028", "49404fb7c36594fb01f00", "c6800f96caadd2fa01cf8",
+    "8fc04f85cb2d96f9019d0", "84004fa6c2ad34f801088", "e5804f85c32d32f900998", "c4806f9542edb0fa01210", "66000f96c32914fa002f0", "ef802f87d22536f8006d8", "5b400f95d3e974f800540", "b7402f95dba930fa01440", "bec02fa4ca6dd6fa01930", "14406f8442ad14f800a20",
+    "83404fb55269f0f800f40", "60802f865a2df4fb00a08", "adc04fb5c32930f801fc8", "9bc04f87536150fa00258", "c2400fa5c369b2f800f28", "b6004fa752e554f9000c0", "0b004fb652a1b2fa00418", "9a804fa7da6db6f901a38", "59c04fb7cb2534f801c68", "14c04fb64221d2fa00350",
+    "a4c00f95daed74fb00020", "33400f86dae5d2f901a48", "7cc02f965b2530f900fa8", "90c06f86cb6552f9007f8", "40c00fb45a65b6fb01ba8", "e1000fa74ae1b4fa00500", "31400f844a2572f900330", "a5800f95c2e5b0fa00de8", "03404fa4db21b4f800488", "92800f94c365f6fb00e40",
+    "d6c00fa5ca69b6f800450", "79004fb74a6972fa01378", "a8c04fa6daa9d0fb011e0", "b4406fa4d22172fb00810", "3d406f95432df4f9001e0", "fb804f95daa5b2fa01f60", "4a404f94d22950f900dd8", "22000f97d2adb0f801708", "a1406f86422d76fa00be8", "71002fb75aedf4f901cd8",
+    "f8400fa4c22132fa00d58", "b3404f845badd0fb01308", "26000fb6ca6512fa007e8", "49000fb4cbe5b6fb00178", "5fc02fa653a932f8007f0", "d4400fa452adb4f901a80", "8d006f9552a976fa01388", "c4406f96c32576f901d90", "eb000f85d2a194f801ae8", "53002f87d2a5d6fa01a70",
+    "87c02fa553edd6f801f10", "17c04f96db21f4fa01ef8", "a3402f94d22552f900f18", "31000f9552e576fb00d98", "e1404f96c3a510fa006f8", "c7004f854ae1d0fb01e20", "0c406fa7db6994fb00220", "69002fa6ca61b2f901818", "b8402f86d3a992fa00030", "c5c06f945ae532fa01068",
+    "6f006fa5d2e136fa01b80", "17006fb7dbe976fb015f0", "4bc04fb7c361f2f8014e0", "75000f84dbe9b2fb00cd0", "77000f95c329b0fb001a0", "cfc06f86c3adb4f801e00", "ed002fa74a6dd2f9004a8", "b8c00fb7d26910fb00b18", "65006fb7526576f800348", "6a806f87ca6516fa00788",
+    "9b802f97c26114fa01d38", "35c00fb5dae530fb00158", "97c04fb65be592fa011c8", "2c004fa75aa152fa01718", "59804f95cba1d6f800fa8", "09004fa6c32dd0fa00930", "d5c00f84c26530f801af0", "5cc00fa6d2a1d4f801bd8", "ea000f95d36190fb00cd8", "8bc06f84532174fa01fb8",
+    "bcc02f945b6970f900d10", "08002fa4c3a9b0fb01d58", "2f802f955321d6fa01b68", "40804f96432530f800aa0", "fa400f855bad74fa002e8", "88006f945a6d30f9016b0", "87002fa74a6972f901bc0", "6d406fb6db21d0f800800", "e9002fb5d26916f900748", "2cc04f8653a5b2fb01cb0",
+    "b3002f964ba9d6fa01d50", "24404f955b2150fa01b78", "a6c00fa4cba974fb00d50", "37804f874be550f8002b8", "dd806fb5cba9d2fb01378", "97c02fa753a534fa01c78", "81c04f96c3a994f9002b0", "3a402fb7db6172fb009e8", "f7400fb5436516f900330", "b1c04fa4c2ed56f900c18",
+    "1bc02f97d26592fb00398", "66406fa75be196f9003b0", "29806fa5d225d2f800770", "f7c06f874be9b6f901650", "ad002fa442ed56f800f98", "4f004fb4d325d6f800998", "0c404f97d2e552f800530", "4b400f9653e930fa015b0", "69c02fb542e136f8009c0", "da406f97536130fa01be0",
+    "d1000f85d269b2fb00088", "39002f86cbe194f9003b8", "43402fb543ed54fb00e40", "48404f975aa196fa00c90", "5f804fa4dae1d2fa01d68", "0f400f96c2e934fb00238", "3cc02fb44a2910f9010e8", "69002fa7d36594f801cc8", "ca400f96c22dd2fa00530", "e0406f87dba190fb00590",
+    "cc000f874a6d94fa00c98", "c2804fb4dba116f801930", "25802f85522912fb01d18", "07402f8642a912f900040", "a6806f87422132f901f48", "18802fb45ba916f800fd8", "adc02fb7d36112f9013b8", "ae400f86ca2994fa010d8", "55800fa7c2ed36fa01090", "47802fa6dba134fa01708",
+    "65c06f974b2130fb01ef8", "85c04f87d2e112f9018b0", "9a404fb5d325b0f901d98", "c8c04f85c36990f901c30", "1d802fa7526d50f801538", "89404fb44aed96fb00c50", "0f806f97daa136fb00f18", "e2c02f855bed94fb01878", "6f804f85436d72fa01e88", "c3400fa6d3e5d4f900ae8",
+    "7e800fb6d2edf0fa012f0", "97c02f85cbe1d2f900728", "35800fb64be9f0fa01830", "62806fa7d2ed74fa01620", "39004fb7c3add6f801670", "33004fa5c2e5b2f801f00", "80004f9443ad12f901460", "0b004fa45261d2fb00ef0", "3e802fb6c265f0f800e28", "f0400fb7536db4fa00710",
+    "a7402f9743a172f801f20", "c7000fb6db21f4fb00e28", "69000f85526d56f9001a0", "bac02fa5522976f801088", "67c02fb64be5b2f801530", "64c06f855b2d14f901e28", "6b406fb4cb6554fa00ae0", "19004fa4d2add0f800618", "94c02fa4d32914fa00e58", "fb802fa54a2530f800f30",
+    "83800fb5dba5d4f900b38", "40406f9442e550f801d78", "d7006f965be574fb01ee8", "03004f87c2e5b4f901168", "75404fa54ba932fb00b90", "b8004fa5caa194fb00ae0", "2dc00f945b6d72fa01c70", "16802f844b6514fb00c68", "ce400fb6cb6d30fa01bf8", "8ac06fa4cba996fa00120",
+    "aec00fb7d2e534f801c28", "48006f84422910fb006e0", "49402fa7c3e574fa00510", "c2000fb75be596f900858", "ac800fa75b65d6fa00090", "b6000f8753e916fa00058", "c8802fb4536d16f801cc0", "c9400f97436532fa01880", "fc804f8753a196f800208", "0fc04fb4da21b2fb012b0",
+    "54404f974a6514fa01630", "38802fb5c2ed56f800d30", "5e000fa44bed94fb01400", "8b802fa5da2156f900a60", "6c406fb45ae9f2f901480", "4ec02f97da69d6fa01030", "d1004f9642ad30f800fd0", "8a404f944369b6f9011e8", "d6802fb552ed56fb006d0", "60400f8642a996f8014c0",
+    "3ec06fb6d36594f9001c8", "2dc04f84c2a996fb00e00", "adc02f965ae932f9007a0", "79c00f87d3a574fb008e0", "b8802f864be5b4f800dc8", "59406f86d2a5b0f801a38", "91804f874361d2fb00520", "64c00fb54a6194f8011f0", "cdc04f865b2d12f801c90", "32c06fb542e1f4fa001e0",
+    "6ec02fa45a6514f900e70", "ef804f96c2a1b0fa013c8", "38804fb5d2a1b6f801180", "33000fb4cb6936fa011f8", "ed400fb453ad12fb010a8", "f7804f84d36136f801a48", "19400fa5db6d90f9009b0", "ab804f97caed70fa01408", "66c04f94d22df0fa01e90", "12c04fb44ba914fb01650",
+    "9c000f85db2132fb005d0", "3e806f865aa9d4fb00c00", "25400fa7da2594fa00ee0", "50802f85da21b6fa013a0", "95c06fa5daa954fb00990", "00804f86436930fb002d8", "a4406fb7cb6976f900330", "26806fa55b6916fa01530", "17804f86526530fb01548", "57802fb5436d72f9017f8",
+    "ee804fa54aadb0f900150", "eac04f86cae1f0f800f30", "e9402f85d2a1f0f900220", "54006f8743ad70f900650", "b6406fb4cb2970f9016b8", "71402f86da2d92f800f20", "73c02fb6dbe152fb00750", "6cc04f95522dd2f800a78", "cd800f8552a516fa00be0", "e2402fa7db2592fa00d68",
+    "2f006fb54be594fa007f0", "6a806fb54a21b6fb01558", "20c02f974a2150f801e28", "d4c02f9553a1d6f800cf8", "0dc06f95dba194fb01bc8", "76806f86d2adb0fa01158", "06c02f9652ed56f801fc8", "3c400fb4db2590fb01d48", "22406fb7db6570f801198", "1e400f84432534f800480",
+    "f0806fa55be976fb01cd0", "f3800f85526d12f900d48", "82c00fa4d2a954f8008a8", "41c00f97436d72f901d60", "11006fb54bad96fa01518", "7a004f945229f6fb003f8", "dd806fb75a2db2f901c18", "67002f8443e196fa01310", "33404fb5db6550f800e28", "29802f86dae516fb01710",
+    "1b800f8742ed90fb009a0", "76400f97caad94f801578", "af802f85d2e156fa00738", "92802fa45261b0f800b28", "63806f855b29d2f900ca0", "4e804fa7c361b6f900d50", "f2800fa7c2ed36f901370", "33c02fa64ba9b0f900f68", "3fc04f95c3e150fb00d48", "29006fa7d2e974fb011e8",
+    "df004f8742e174f801ca8", "8b402fb55a6174f801bd8", "89c04fa45b2110f9012c8", "94406fa55b6d90fa00d78", "a3806f97daa112f9016f0", "22c02f9453a9f2fb004d0", "2e404f8653add4f8019d8", "a7802f854325d6f900df8", "15000f944a2196f9001d8", "c4002f85c32970fa007d8",
+    "b4c02f944a25f6fa01cf0", "d9404f87c2e9b6fa01e50", "ff402fb65aa116f9002c8", "86000f9553adf2f800998", "76402fa5dbe556f800a48", "08c04fa74ae9f4f8018e0", "56c02fa64325b4fb00818", "d8802fa6c3add6f900660", "c2c04f94cb2532fa00d98", "36402f96dbe1b6f901588",
+    "5bc02fa7cbe9f2fb001a0", "b1804fa7daa5b4f8016b8", "94c04fa4da6d32f800b58", "7b802fb5526d76fb00b68", "c4406fa552e174fb014f8", "a0806f86cae136f900180", "c3006f855b2954fb01a38", "04c00fb6da2110f901250", "40802f84426db2f9018d8", "38002fb64a65d2fb00c78",
+    "fe804f8443e9b6f900880", "c1806fa4da69d2f800028", "ff000fa7ca2dd0fa01e08", "da800f86daed16fa01968", "36000f87daa132f901e78", "e4404f96c26d54fa01fc0", "21c00f95c3a916f801ea8", "e1402f8552a952fb01348", "dac06fa64aad54fa012d8", "9ac00f845b6dd6f800520",
+    "18004fa743e996f901b18", "8e800f945b2534f801d70", "ccc02fb6dae176fa009b0", "8c406fa6dba1b6f801410", "bf806f96432512fb003d8", "4c000f86cba5f6f801a10", "86406f95c2e112fa00948", "04006f97436db2fb01f38", "64c06fb442ed12fb017f8", "e4400f94d369b6f801e80",
+    "05c06f964b61b0fa01588", "f2806fb5cba914fa00ca8", "a0406f97532956f801c80", "4c006f96db2514fa01af8", "bb802f975ba516fb01040", "06802f85ca29f0fb00130", "95800fb6522d16fb00a50", "8b002f97d32110f900050", "5f806fb6d32db2fb00b08", "26c06f945ae950f8006f8",
+    "1b406f97c3e996f9006d0", "87c00fb74b65b2fa01e40", "8fc00fa44a29b6fa01a08", "ae000fb443ad34f901650", "9ec06fb4436d50fb007e8", "65404f94cb2574fb011b8", "96404fb7d32174fa00f88", "a5806f85ca2554fb00f48", "10c06f95cbe192fa00c60", "8ec06f854329f2f800cb0",
+    "87c02f8653e172fb00390", "cf800fa75aa1d2fb00c50", "27806f95426d10fa018d8", "30004fb5cb6114fa00718", "e4806f8452a992f800710", "04c02f84db6590fb01720", "8b400fa4dbed94f800f08", "43800fb74a6d90fa00000", "e0404f95d3ad70f801280", "9b806fa5cb2934fb01348",
+    "acc00f95ca21f0f801168", "8bc02f86d2a136fa01cc8", "2d806fa44b6194f900988", "6bc06f85d3a1b2fa01708", "c4006fb54b29f4f900a00", "76004fb552a114fb00d30", "89000fb65bed56f801bc8", "efc04f84cae136fb00d90", "a9c00fb7d225b2fa01d30", "30006f8443e174f901d10",
+    "1b000f95da2976f901410", "9ac00fa442a990fa00a60", "57402fa5d365b2f8004c0", "6c806f86cbe1b4fb00440", "4bc04fa7526d74f9003c0", "e5004f96caa576fb00c00", "c8004f85cb2552f9012a0", "2cc00fa4526914fb00120", "dfc02f8453a1d4fb01ae8", "2b000fb6d3e174f900518",
+    "89804fa7c3a534f800b20", "7cc06fa4522150f800230", "6d800fa6426110fb01410", "b6c02f94d36132fb01230", "ac802fa4422536fa007e8", "fec06fa44aa570f900a08", "d7c02f84cb21b0f8001c8", "ee004f874221f4f9008d0", "a7402f84cb2d76f900e68", "fe806fb54b6dd4fa00338",
+    "55004fb6caad34fb00730", "3a406f96436916fb00000", "25c06f844a6d92f800f48", "e0c04fb5422172f801b30", "2f006fb5dbe592f900208", "f6006fa4522572f800e60", "ffc06fa5caa930f8012f0", "b8000f84536d50fa01230", "06802fa5d36d90fa00c98", "0c000fb7cb69d0f8019f0",
+    "b3400fb55225d6f9019e8", "49806f86d2a150fa00438", "46002f85cbe930f9008a0", "98c02fa4c325b2fa00f20", "f2800fb6dbe170fa000d8", "aa800fa5cbe136f800a80", "f2406f97da25d0f901100", "42400fb45a2df4fa000d8", "a3804f96d26556fa00478", "83006fb6cba530fb01200",
+    "43c00f8642a9f2f800e08", "63400fa45aa1b2fb00180", "76404fa4c26d72f9006d8", "73c02f86c369b4fa006b0", "03c06f95dbe550f9005e0", "70c02fb743e510f800a08", "32002f97422116fa00f98", "a1404fa64369f4f9004e8", "b6406fb55361b2fb00158", "dc006fb5c22df6f901298",
+    "02006f95caa932fa00480", "08806fa553ad96fa01460", "88802fb65aed14fb00048", "eb806fb5c26934fa018b0", "d9c04fa6c3a1f6fb01fe8", "12800f975aed76fa01ce0", "66c06f94536134fa00918", "3a400fb75a29d4fa01a48", "a4c04f944261d4f900000", "db802f96d26dd0f800a58",
+    "96c02f8643e912f8019a8", "65402fb5c2ed54fb01da8", "26406fa6cae976f900808", "ef402f95d261d2f801248", "21002f945b6594f801558", "6c002fa54ae5f6f801d58", "31c06fa552ad56f9011d8", "35400fb4db29b2f900b28", "5cc06fb4d3a950fb01c78", "63804fb6cbad56f900de8",
+    "35806fb6c26134f801108", "c2404fb54b2d74f9015d0", "11406f85c32d96f901ab0", "0b804f9453adf6fb00230", "c0002fa5dbad74fb005e0", "c7c00fb5c3a5d0f8016f0", "d7402fa4cb6556fb00d10", "65006f94d26990fb00e20", "99000f84d32d94fb00790", "6ac06f9652ad92f8009c0",
+    "35c04f865a2d76fb01f00", "58804f94ca2190fb004d8", "92004f86d2e592f8000f8", "08400f8653e5d4fb00fd0", "f4002f96ca2150f900950", "aec00fb75a2914f8007a8", "82406fa4dae570f900490", "ad406f875361f6f900760", "c1006fb7da2914fa01660", "40c00f84d3a5b6f900580",
+    "2e004fb7dba9f0fb00050", "58000f86dae194fb01090", "28404fa5cba1d6f800208", "0e004f875b6d70f800c48", "ba006f974aa1f2fb01b90", "96800fa75229f4fb01f18", "84c04f84ca2174f801e30", "0e802f875a25f0fa00ed0", "8e006fa75badf4fb010a0", "d4806fa4d2e174f801ba0",
+    "bf806fa652e994fb01790", "98406fb4db65f0f801350", "8c400fb4daa174fb01de8", "8c402f86da6510f800850", "ac402fa5d22d72fb00168", "f4006fb74aa510f800c20", "40c04fb55aad34fb00918", "48800fa5caa990f901440", "0f006f955b2db4fb01668", "25c06fb5db2d32f8014f8",
+    "a2800fa74bad10f800d48", "55002fb6d2e572fb00218", "ecc06f96532dd2fb00410", "a1400f95ca2d94f901f38", "b0c06fb55bad70fa01748", "97c00fb753edb0f901518", "d0402fa45b6516f800c28", "99402fb643edd6f800210", "bf406fb64be132fb00a50", "51002f955b2176fb01548",
+    "c7802fb45b6916fb016b8", "efc04fb6cb25d0fa01d70", "96802fa4d2a1b6fa019f8", "73800f9542e150fb01b30", "4e006f86cb6d70fa00990", "a9804fa442e570f801898", "93804f8543e192f9018d8", "7e806fb7dbe5b6f901060", "b7000f85cb6974f800398", "e9c00f9552e5d2fa01128",
+    "d5c00fa74a6596fa00a78", "c9c06fa5caa1f6f801a80", "b8404fb6da6992f901c10", "87800fa4c229d6f900688", "9b006fb653e590fa01f20", "3bc02f85ca6116f800eb8", "f7804f95cb2d70f901820", "32c02fa5c3a514fa01360", "ae004f96da2572fb00320", "63402fa4d26d10fb00dd0",
+    "c0800fa5dae916fa01e38", "a8806f94c36152fa012d8", "6f804f965b29b4f901a10", "93c04f87da2d14f901a40", "cd800fa6ca65b0fa016b8", "8c806fa4d3a9b6f900fb0", "35402f8552a1d6fb00950", "8c802f964a6116f800098", "52006f84432172fa01268", "fb006f86caa936f9010a8",
+    "18804fa6d3a950f9005b0", "d6c02fb55a2950f900b78", "1fc00fb7cba536f9007c0", "7ec02f97cbe550fb00a30", "17002fa6426176f9000e8", "1c406fa7c269d6f901840", "b4406f87d365f4fb004c8", "7d006fb65b2150fb010f0", "13804f86ca25f2fa01bd0", "6b404f85cb65f0f800dd0",
+    "2bc06fa54a2972f801e48", "62006f9743e992f800ce8", "dc002f864b25d4fa01780", "48406fa7da6510fb01758", "b7c06f9553a112fb00608", "53006fa7d369b0f8003b8", "73404f964b6932fa016d0", "c1006f94c3a9f4fa01cf0", "6d004f97cbed74f801898", "ffc02fb55369f6fb01d18",
+    "ae806f874ae510f900490", "68000fb643ed50fb00590", "d0806f96caa536f901fa8", "25402f96d321f6fa009b0", "37802fb64b6132f800e98", "9a400f955369f4f801f38", "4e806fa74a6db2f900a88", "cc400fb75b6132f900fe0", "a3806fb45bed34fa006a0", "f5004f87caad70fa017f8",
+    "87804f95d36170fb008d0", "83406fb7d32df6f800b78", "a0000fa6dbed32fb01928", "69004f844a6d14f901e80", "79802fa742a1d0f801748", "2cc04f85cb6596f9016b0", "9d802fb74b6dd6fa01958", "94400f87db2db6f800cf0", "8dc04f8752a1f0fa01a20", "5a406fb6db6556f901938",
+    "33004f87d36d54fb00910", "85802f84cba5b2fb014b0", "7b400f9543a554fb01dd0", "03c06fa64a6954fa01030", "efc02f9753e912fb004f8", "1a000fa5c22932f800670", "92002f954a6934fb015c0", "76400fa442e1f6f801098", "dd800f874ba5b2f800158", "32c06f9653a114fa01c30",
+    "26404fa7d26534fa00540", "9d406fb55b2512fb003a8", "fc004f95cba196fa01468", "00400fb5db2156f800160", "7dc00fb6db2d56fb00cb0", "88804f86db2116fb017e0", "c1806f87d261f0fb012b8", "e8c02f855b21f0fa01850", "ae802f864bad30fb01e68", "7b804f96c3e572f801768",
+    "96806f84cb6994f801820", "b9802fb7d2ad32fa016e0", "03c02fb75a2136fa00850", "f9c00f97d2e934f8002f0", "3bc02fa7d3e512fb01ea8", "0d800f95ca69f2fb01218", "02c02f85cae9d6f800b48", "ab400f95ca6570f900aa0", "c3002f85cae9b4fb00050", "3bc00f96c36990f800990",
+    "99804fb44261f0fb011f0", "37400f95d221f2fb01790", "36000fb45aad52fb01478", "78c06fa44b2952f900b58", "15404f95db25d2f901918", "01000f87532556fa00f68", "74802f875be5f6fa019c0", "48404f86dbed16f800800", "92400fb6d2ed50fa00060", "70406fb5cbed76f8012f8",
+    "70000f855a69f6f901290", "a2804fb6436516fa017b0", "ad804fa6522d50f801250", "18c02fa4432d74fa019b0", "fe002fa742a512f900768", "50804fa5426936f900180", "6b800fa4caed70fb001f0", "0e002fa44225f0f900b48", "5c806fb64aa5f0fb01490", "8e406f954ba136f801dc0",
+    "86804f84c2a9f0f9019d0", "d5806fb4c225b2fa00ed0", "a5802f8553a136f900828", "92c02f97caedf6fb01d58", "54400f97ca6552fb004c0", "89c02f97cb6970fb00e50", "69404fb55ba5b6f900a98", "b0800fb55ba132fa00d18", "7d000f87d2e992f901980", "38404f96c229f4fb01dc8",
+    "95404fb4c225b4f900018", "50006f95d3a914f800270", "3dc00fb4cae112f901ec0", "06000f84dbadb4fb00308", "04402fa5426190f801c58", "85006fb65a21f6f900090", "0e804fb7db61f6f800698", "ca404f9652edf2f901150", "4e002f87cba594f800948", "25006f97d3a1b2fb00ec0",
+    "f9006fb653e152fa003c8", "36800fb6cb2534fa01010", "72406f95cbe510fa01408", "a9406f8542ad92f9003f8", "f3806fb543e1f2fa01dc8", "48c04f97d3e1b4f900608", "14400fb5caa1d4f900450", "f6c00f9453ed56fa015f8", "54000f97db2130fa01128", "3c004fb6d2e1d0f9004d8",
+    "2a006fb5cbe176f9014a0", "a6c02f974aa554fa01960", "a5000fb752e992fa00890", "5b806fb6c2e9d4fa01ef8", "4b806fa6cae910f900e28", "a6802fa4c22d12fb016d0", "2b402fb6d3a5d4f800160", "18404f965b6176f801100", "a9406f86da69f4f901058", "6fc06f87dbadf0f900b50",
+    "4b402f85432150fa018e0", "61000f96d2e916f9010b8", "0f000f854a6954fa00f70", "08406f85d36df4f8010a0", "da802f96522d12f900788", "82c00f86c3e532f800568", "90400f8453e1b2fa01558", "fa800fb7d36994f800120", "ff802f95cb25d6f801108", "d7806fa45ae132fb013c0",
+    "b0802fb443a910fa01620", "a5400fa4daa592f9012f0", "15c02f86dae130f800510", "79402fa75aadd0fb00188", "c2c06fb553a134f901a50", "2ec00f97dbedd2fa00da8", "fcc04f844b6d14fa01d38", "39004f945a2d34fa01440", "e3806fa6432556fb01058", "a6004f864b6dd4fb013f0",
+    "ff802f9643a992f9015c0", "f7406fa4db6994f900b78", "ad802fb75b2936fa01f38", "56c02fa44a6d12fb01188", "dec06fb65b61d6fb017a0", "9ec04f965ae9b6fb00310", "4a800f845be5f2f800258", "cb402fb6da65b6f800010", "e8000fb4daedd4fa003b0", "eb000f964a2992f800158",
+    "66800f8653e196fb01668", "1e802f855b6512f801f58", "20404f854321d4f9010f0", "14c04fa5522916fa01c28", "87806fb65a6d52fa01a88", "4b000f9652a1d4f9005a0", "25c06fa4c321d2fa004d0", "63400f96cae510fb01720", "06404fa442a154fa00388", "42c00f974bed30fb012f0",
+    "69406f95c3a150f801bb8", "dcc04f84d22d16fb00880", "f6804f97c325d4fa00a10", "20c04fa4432d72f900090", "66004f87da6912f901310", "4b800f845ba5f4f901e80", "29c00f87436d10f801788", "38c06fb7caa5d6fb01df0", "e4800f8442ed36fa01f08", "fcc02fb6d3e114fa01038",
+    "0e002f85c36d94f800660", "22400f95d3edf4f800a50", "be002fb7c26970fb00f40", "a5402fb6c2e152fa01340", "a3004fb55a2174f901f28", "9c402fb64a69f4fa01d28", "df004f97dba5b6fa00298", "c9806fa452e5d2fb01848", "10c06f86d3a154fb016c8", "bc002f95d2e5f2f9011c0",
+    "57000f85c3e150f900498", "41400fa55be550f9012d0", "86806fa7da2974f801128", "65000fa6c2edd4f900130", "80404fa75a6914f801258", "42800fa6da6d52f901af8", "c2000fa5cae592fa00310", "85004fa4d3e5d2f801468", "24c02f8753ad74fa000f8", "b5404f84dae152f900d68",
+    "43806fa7db61d4f900470", "31800f854b6d36fa01808", "6a800f9742a514f801bd8", "31400f945aa5b0fb00ae8", "28400f8752adb4f900980", "1e402f96d32170fa01c18", "2a804fb54b2510fb00388", "aac00fa65ae596fa012e8", "4e006fb7dba930f8014b0", "f6000fb5c2e1d4f801730",
+    "00400fa64a2556f901198", "70404f84ca6536fb00b98", "a4c04fa743a9f6f801f68", "db400fb6ca6136fb00eb8", "d1406fa74265b2f800208", "f0c00fa75aa5f2f900d60", "05c00f97ca2d14f9008d8", "cc404fa4c32510f800298", "f4c04fb752ad54f800ff8", "09404f96532d32f800950",
+    "53800fb5dbadf2f800088", "7e802fa6526172f901348", "9b804f974aa5f4f800130", "4b402f854229b6f901210", "54400fb4d22d30fb01110", "7c806f84c3a5f2fa011b0", "d8c02fb54be554f901c88", "00004fb553e9d4f901ac0", "6dc06f96caad14f800c38", "74000f86da6956f800448",
+    "08c06f94522970fb01118", "17400f85436d90f901b50", "79c06f8742e912f9010e0", "ecc02fa743a530f900c40", "0e004fa4c2a1b2fa010c0", "48802fa6cb21f0fa00230", "e2402fb553a116fa00838", "f5804f9752ad94fa01b40", "f6002f954aa994f901848", "92404fa65bedf4f801588",
+    "ce406f845a6572fa00f58", "f3006f85432594fa00bf0", "0e804fb5caad56fa00628", "90c04f965a21b6fa009d8", "36c02f974a69b0fa00f38", "b5404fa6422176fa01530", "3dc02f9753a532f801418", "95806fa7db6950f901f50", "30004f945365d2f900de0", "94004fa7d36d94f801728",
+    "cdc02fb55ba916f901150", "47406fa6ca2df6f800458", "99406fa64ae1d2fa01fc0", "b3006fa7d32974fb00e68", "c0c06fb652e994f8012a8", "8b406f854be110f801a30", "a8806fa7436dd0fb01d80", "1a802fa65bed74fb01f58", "b9402fa4522156f901ea0", "1c002f87d22d30f900df8",
+    "c7c00fa752e914f9004a0", "4dc00f87c2e5f2fa01ff0", "af400f844bad50fa016c0", "f7400fb6d2e192fb01e18", "77806f9752e5f4fa00d10", "42000fa7cbe914fb01178", "f1800fa64aa930fb016d0", "f8c04f845ae9f0fb002d0", "33800fb643a5d4fa00e68", "ce000f8643edd2fb00ca0",
+    "3f800f855badf6f8010e0", "55006f87526970fb01de0", "1d806fa652e1d6fa01070", "5c406f86c321f0f9017d8", "3bc00f97cba5b4fa012e8", "64004f95caedb6fa001d8", "9e000fb4cb21b6f900888", "dec04f86c2a9b2fb00978", "6a804fb74be1d0f901880", "2e000fa4432d92fb000f8",
+    "79806f865329b0f900448", "39006fa64b29f2fa01d08", "09802f965a2570f900500", "b3c02f8553a996fa00fb8", "8b800fa752ad50fa00760", "94406f974ba570f901848", "53804fa55a2d96fa00d30", "47006f854a2134f800500", "1a806fa55265f2fb00618", "e9c06fa64b65b4f900358",
+    "c7c00fb4d361b4f901d48", "85c02fa7dbe590fb00b98", "a6004fb6422596fb01868", "dc400f85cb2932fa00220", "1dc02f84ca2d30f900308", "d3400fa443a592fa005e8", "f1402fb442e916fa00fa0", "91c02f97daed94fa00ec8", "bc000fa742a172f9012d0", "34c04f875aa912f901588",
+    "4a800fa4c36954f800f98", "73006f85cba972f901050", "3f004f94d26d52f800c80", "fa804f96dbe112f901cc8", "dac04f86c3e9d0f901198", "10c04f8542a552fa00af8", "48802f95c3e134fa01850", "a6806fa4dbed54f800d88", "6ec02f84d3a994f9008d0", "e4002fb44aa114fb01e10",
+    "4c400f87c3ad36fa00f80", "7f404fa4c3e5d0f901010", "30804fa4d3e912fa01d60", "a4c02f84c2ad96f800ce8", "72006fa65ae9b0f9002c8", "bac00fa55a6552fa01cb8", "3e006fa6d3a192fb015f0", "e0002fa55a6150fa00630", "89004fb44a2950fb00038", "f0800fa5ca69d2fa01b60",
+    "33c04fa4522190fa01218", "21c02fa55ae934fb01770", "cd404fa5d22156fa01fc8", "a5802fb5db2152fb015e0", "2b004fb45321b0f801ff8", "ca404f94ca2996fb01480", "d2000f944ae976f800958", "57400f87cae9f6fb01698", "b3806f8443a936f800d48", "f9004fb4da25f6f8014a0",
+    "f4804fa44265d6fb01b80", "b8402fa45a2dd6fa00f58", "c5004f964ae196f801990", "ee800f87cbe956fb00500", "11802fa55aa1f6f800968", "78c02f86cb65b2fb00110", "77402fa4cbad10f901f00", "c9802fb44ae596f801750", "05c02f8652e9b4fa01868", "61404fb5522192fb01db8",
+    "cfc02f95432930fb017e0", "fa802f94dba9d2fa01ba0", "80c00fa64269f6fb00a38", "64c00fa453a590fa00b50", "f8c00fa742edf2f801388", "95c06f854321d4fa01838", "b7802f9443ad56f901698", "6c000f964aad74fb000e0", "77402f855be170fb00620", "93c00fa64b65f6fb013f8",
+    "3c000f86c22d36f801740", "33004fa4c221f4f9011d8", "36c02fb743a994f800ab0", "35002f974b2d12fb01cc8", "c7002f865ae5d0f9010d8", "80c00fa5532930fb01eb8", "0f400f85d2e9d2f800a20", "f4c06f855a6d90fa012e8", "b5404f97c36996fb015f8", "5f404fa75a69f0fa013a0",
+    "bfc02fa75a2d74fb006c8", "3bc06fa6dbed16fa01078", "9d000fb75325b4f8013c8", "19004fb5d26dd0fa012e0", "82c04fb5d26552f900238", "88004f94d22d74f800428", "bc402f96422d70fa01798", "37402f845a2996f801de8", "4c400f945ba950fb01990", "a0004fa4432df0fa01a40",
+    "ccc02fb7d3ad94f801de8", "9c006f955a25b4fa00200", "7cc02f854b2552fa01828", "94004f97daa9d0fb004b0", "3b004f855ae112fa01d30", "99406f96d229b0f9004b8", "ed004f974329f0fb00488", "e3806f8453ad30fb012f8", "bf406f84436556fa008b0", "4c804fb64b2974f801288",
+    "c8004fa65a61b4fb00650", "59406fa5d2a554f900ac8", "b0802fb54be5d0fa018f8", "07006fb5522152fa01c48", "17006fb4d2e994fa00118", "e8c02fb65365f2f901b60", "a7402fb54b2db2f8007c8", "99802fa5dba132f901980", "a5800f86dbed14fa003c8", "0f406fb64ae5d4fa01948",
+    "39404f95d26130f801b58", "a8c02f86ca6196fa00a20", "16402fb75be1b2f8012d0", "b3800f97d329d6f801c38", "dd004fa6532972f9009c0", "a2c06fa5d26112fa01e08", "43c02fa54261f6fa00b20", "96802f845be9d6f901e48", "3cc06f8552a134f901420", "35802fb4c36d90fb01fe8",
+    "36804fb65a6514fb00b28", "80c04f96da6db0f901578", "21002fb4cae950fa006e0", "ab006fb542e150fa00ad0", "2cc06f84daad16fa01fd8", "18406f944be152fb001b0", "e6c04fa44aa5d4fa01740", "36404f954a6db2fa01340", "43802fb6db6d30f900958", "b8002f9652a114fa01308",
+    "08c02fb5cb2110fa01b18", "df402f96c2e572fb010a0", "60c06fb65a6112fb00978", "d9004f96cb2d36f901b40", "62404fb643a570fb00250", "8e800fb54aedd4fa013c8", "c6c00fb6532552fb00748", "ba800fa4ca2592f9014e8", "55404f865aedd6fa01ac0", "96c06fb4c22596f900d60",
+    "d9806f964269d0fb00690", "62804fa45ba916fb01aa8", "28802f84ca6996f9005d8", "16800f954ae530f901818", "ba402fb7daa1b2f801720", "d7c02f964ba114f801ec0", "2dc00fb4da2df2fa006c8", "d5c04f85d2a990f8013b8", "99c00fa45ba9d6f801198", "1c004fb6436990fb016f0",
+    "c2c02fb4c365d0f901f80", "4d802fa5da6d16fb015c0", "3c006fa652e530f900138", "11000fb44ba156f800c08", "a9800fb743e1b4f801e78", "7d802fa6cae1f6fb01588", "48000f87d36556fa014b0", "87c02fa6c2e536fb01b08", "29806f94d3ed36fa01328", "5e400fa5cae5f0f9002c0",
+    "a2406fa6d2a1f4fb005a8", "83000fa7da6df0fb00d90", "d7004fa653e572fa00d28", "59402fb543a9f4f801fe8", "84c02fa44ae5d4fa007b8", "94806f86d265b2f801e68", "8e404fb55aadb6f901538", "05004f87dbad10f800470", "9a006f844a29f0fb00558", "a7006f955ae5d6f801840",
+    "a9402f85d26136f901930", "b8400fb55a6592f800338", "17400f86da6550fa00678", "2fc06fa6ca69f2f8009d0", "e5802fb44bed34f8010c8", "1cc04fa6ca2156f8000c8", "4d404f875b25f2f9004f0", "b6c00fa452a9b6fb01760", "8c804f86c3ad76f800d50", "b7800fb753e970fb01240",
+    "bb006fa4cba512fa01588", "1ec04fa6c2a1b4f901548", "8fc02fb6cbe156f8016a8", "0ec04f86dbe194fb009b0", "21c00fa7c32956f900c40", "b7c04fa54261d0fb01c50", "70006f87c2e156fb00098", "78c06f86c2e9b6f900258", "8ec02f854b6d74fa01dd8", "d6c06f8542e172fb01c08",
+    "c5802fa75b6172f8008d8", "45802fb4d26dd2fa01960", "c7404fb75badd6fb00b10", "41400f844a25f2fa01468", "55c06f9653a156fa01958", "fec02f94532556f9019c0", "82806fb5c2a572f801e68", "f2006fa552add0fa00228", "82002fb5cb61d4fa01d58", "37000fa6d22176f801a20",
+    "0d000f87c3a912f800b58", "d0c04fb44be5d0fb01558", "bec04f8542a912fa01440", "d3404fb75ba552fa01c98", "b2002fa4daa556f901d48", "cc404fb4db6db4fb00d28", "8e800fa7c22db2f800090", "acc04fa6522192f900b90", "e4804f87536974f900600", "fd400fa7cb6df4f800db8",
+    "09800fa7da2912fb008b8", "f8c00f84d36176f800738", "5e004f874a6d30fb00760", "05006f845aa5f0fb00750", "fbc00f96daed94f8017a8", "56402fa6cb2dd0fa003d8", "04004f95ca29d6fa00870", "f1806f84d2ed90fa004b0", "f7c06f97db25b2fb017c8", "5b004fa7d26514fa00098",
+    "74404fa453e934f8019e8", "0cc02fa6db6596f8004e0", "b4804fa6cb65d0fa00f40", "d4404f84ca25d4f900a40", "5d002fa74229d2f900f90", "44c02fa55b2db2f901f50", "0d402fb44a2572f801df8", "93004fb4dae514f800c40", "cb804f86cb21f4f9000a0", "91c06fa75aa1f0f900610",
+    "f7c06f94ca2552fb01c58", "82002f9653ad16fb01ed0", "2d802fa7cba550f900078", "bf404fa6c3a132f800228", "f8404f85caa974f900d38", "61402f975bed54fa00f98", "d8400f874b6d36f8017b0", "01800f97d2a1d2fb01368", "58c02fb5426516fb002c8", "46006fb5cba1b0fa002d8",
+    "41402fa74aadb6f800910", "52c04fb5ca29b0fb00720", "a3006fb4c2ed96fa01dd8", "64404f85caa9f4fa010a0", "84806f87d2ad76fb00408", "88c00f85526db2f800fe0", "ee000fb6c269b2fa01790", "f6c02fa75ae514fa00530", "55c06fa5dbe154fb01738", "1f002fa6c269b0f801498",
+    "e4406f844aad72f8011d8", "3e006fb4c3ed36f800fe0", "d3006f94da6156fb00820", "f7c00f95436956f801c40", "42802fa6d3e5f6fb01c90", "63004f9753a9b4fa00090", "85806fa4d26d16fb01c78", "82404f845a29d4f900790", "3b800fb55ae554fa005a0", "b2c02f96d3e9d2fa00e08",
+    "13002f9453e174fb00a58", "44c06fa5d325f0fb00980", "eb002f855a21f2fb00be8", "8c400f85c2a990fb00190", "acc02fb542ad52f801680", "cf002fb5cbe176fa01b38", "b5002fa7426530fb01e20", "fd004f97cae9f2f800d10", "5dc04f8643e9b0f901b60", "ab802f8643e594fa00270",
+    "44004f85c369d2f9018e8", "78002fb5ca2570fa01c18", "e2006f85c36d16f8013d8", "56406f975aa1f0f901c30", "72006fb6c2e592fa01280", "91c06fa6d261b6fb00860", "93802f96da2590fb013e0", "71c02f95daed56f801640", "13402f84c3a5d4fa00600", "ca400f96c22150f900208",
+    "a2006fa44225b6f900990", "23802f87dba514fa018b8", "0dc06fb54365f2f800fc0", "f7c04f855b21b2fa01c78", "09c06f944badf0f901478", "d3c06fb743edf4fa01920", "72004fb44aa994fa01fc8", "31000f84d32110fa01850", "f5c02fb5dbedd4fa01c90", "1e406f97d22db0f801370",
+    "4b004f87ca2570fa002e8", "fec00fb5432dd0fb01750", "7fc06fb6c3a9b4fb00130", "3dc00fb4c229d4f800228", "da000fa54b21d4f800140", "ae402fb443e194f8012f8", "f3c02fb6c2ad76fa00048", "1a406f845a61f6fb010c8", "d4402f844b69b2fb005b0", "74406f84cbad34fa00350",
+    "07400fa6532574f801ec8", "4a006fa5cbedd0fb01920", "1a006f865369d2f901568", "ae806fa5d36956fb00e50", "f7800f944a21f0f9002a8"
+];
+
+const CODES_TAGCIRCLE21H7 = [
+    "14000f85c3ed54f800000", "04000f94c26d14f8000c0", "10000f9752a5f0f800180", "00000f94da2590f800140", "0c000f9553a134f8000c0", "1c000f845a6154f800040", "08000f87daa194f800080", "14000f96536df0f8000c0", "04000f85dbad30f800040", "1c000f87daa954f8001c0",
+    "0c000f86db6994f800140", "04000f974b6594f800180", "14000f86c3a114f800100", "10000f844b69d4f8000c0", "18000f95daa530f8000c0", "0c000f844a2590f800080", "04000f864b2174f800040", "1c000f8752e1b4f800100", "00000f8742adb0f800040", "04000f974bad74f800080",
+    "18000f9553ed14f800100", "04000f84caa1d4f8001c0", "00000f855a25f4f800040", "10000f94da6974f800080", "00000f84cb6150f800180", "14000f975ba9b4f800140", "0c000f864a6d54f8001c0", "0c000f96db2d50f800040", "0c000f84dae510f800100", "00000f854b6d70f800140",
+    "08000f864aa570f8000c0", "0c000f86c2a950f800000", "10000f8653e914f800040", "14000f96c329d4f800080", "08000f86d2adb4f800100", "08000f945265b4f800000", "00000f95caed10f800180", "1c000f8653ad70f800100"
+];

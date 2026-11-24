@@ -38,6 +38,17 @@ class Config:
     # tag_id -> edge length in metres, for tags that differ from tag_size_m
     # (for example a larger reference tag).
     tag_sizes_m: dict = field(default_factory=dict)
+    # Offset from the middle of a tag's back face to the jaws of its clip, in the tag's
+    # axes as seen face-on: x right, y down, z straight back (away from the camera).
+    # tag_thickness_m is the plate thickness between the printed face (the pose
+    # origin) and the back face.
+    clip_offset_m: tuple = (0.0, 0.0, 0.0)
+    tag_thickness_m: float = 0.0
+
+    @property
+    def jaw_offset_m(self) -> np.ndarray:
+        """Return the (3,) offset from a tag's pose origin (front face centre) to its clip's jaws, tag frame."""
+        return np.asarray(self.clip_offset_m, dtype=np.float64) + [0.0, 0.0, self.tag_thickness_m]
 
     def detection_metadata(self) -> dict:
         """Return the detection settings that every recording's metadata records."""
@@ -140,4 +151,27 @@ def load_config(path: str | Path) -> Config:
         reference_tag=reference_tag,
         camera=CameraConfig(**(raw.get("camera") or {})),
         tag_sizes_m=_parse_tag_sizes(raw.get("tag_sizes_m")),
+        clip_offset_m=_parse_clip_offset(raw.get("clip_offset_m")),
+        tag_thickness_m=_parse_non_negative(raw, "tag_thickness_m"),
     )
+
+
+def _parse_clip_offset(raw) -> tuple:
+    """Return the clip offset as (x, y, z) metres, (0, 0, 0) if missing."""
+    if raw is None:
+        return (0.0, 0.0, 0.0)
+    offset = np.asarray(raw, dtype=np.float64)
+    if offset.shape != (3,):
+        raise ValueError("clip_offset_m must have 3 values: [right, down, back] in metres")
+    return tuple(float(value) for value in offset)
+
+
+def _parse_non_negative(raw: dict, key: str) -> float:
+    """Return an optional length from the config, 0 if missing; reject negative values."""
+    value = raw.get(key)
+    if value is None:
+        return 0.0
+    value = float(value)
+    if value < 0:
+        raise ValueError(f"{key} can't be negative")
+    return value
