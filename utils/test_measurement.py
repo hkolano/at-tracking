@@ -175,8 +175,8 @@ def worker(tmp_path, monkeypatch):
 
 
 def single_file(directory, pattern):
-    """Return the only file matching a pattern."""
-    matches = list(Path(directory).glob(pattern))
+    """Return the only file matching a pattern, in directory or its subfolders."""
+    matches = list(Path(directory).rglob(pattern))
     assert len(matches) == 1, matches
     return matches[0]
 
@@ -311,10 +311,12 @@ def test_output_paths_sanitize_and_never_collide(tmp_path):
     started = datetime(2026, 11, 6, 15, 4, 5)
 
     first = build_output_paths(tmp_path, "3", "12 b?", started)
+    assert first.csv.parent == tmp_path / "bush3_cane12_b"  # one folder per bush and cane
     assert first.csv.name == "bush3_cane12_b_20261106_1504_average.csv"
     assert first.parquet.name == "bush3_cane12_b_20261106_1504_frames.parquet"
     assert first.snapshot.name == "bush3_cane12_b_20261106_1504_snapshot.png"
 
+    first.csv.parent.mkdir()
     first.csv.touch()
     second = build_output_paths(tmp_path, "3", "12 b?", started)
     assert second.csv.name == "bush3_cane12_b_20261106_1504_2_average.csv"
@@ -325,7 +327,7 @@ def test_recording_writes_all_three_files(worker, tmp_path):
     live = worker([{0: (300, 200), 1: (900, 200), 2: (600, 500)}])
     wait_for(lambda: live.get_state() is not None and 2 in live.get_state().visible_ids)
     live.start_recording(0.5, "3", "12")
-    wait_for(lambda: list(tmp_path.glob("*.png")))
+    wait_for(lambda: list(tmp_path.rglob("*.png")))
 
     rows = read_rows(single_file(tmp_path, "bush3_cane12_*_average.csv"))
     assert [row["tag_id"] for row in rows] == ["0", "1"]
@@ -371,19 +373,18 @@ def test_second_request_during_recording_is_ignored(worker, tmp_path):
     for _ in range(5):
         live.start_recording(0.4, "1", "1")
         time.sleep(0.02)
-    wait_for(lambda: list(tmp_path.glob("*.png")))
+    wait_for(lambda: list(tmp_path.rglob("*.png")))
     wait_for(lambda: not live.is_recording())
 
-    assert len(list(tmp_path.glob("*_average.csv"))) == 1
+    assert len(list(tmp_path.rglob("*_average.csv"))) == 1
 
 
 def test_reference_hidden_mid_recording_uses_shared_frames(worker, tmp_path):
     """Frames without the reference are raw-only and left out of the average."""
     both = {0: (300, 200), 2: (600, 500)}
-    live = worker([both] * 40 + [{0: (300, 200)}] * 2000)
-    wait_for(lambda: live.get_state() is not None and 2 in live.get_state().visible_ids)
-    live.start_recording(4.0, "1", "1")
-    wait_for(lambda: list(tmp_path.glob("*.png")), timeout=30)
+    # The reference is in 3 of every 4 frames: enough to stay well detected, so it's saved.
+    live = worker([both, both, both, {0: (300, 200)}] * 50)
+    assert record_once(live).text.startswith("Saved ")
 
     row = read_rows(single_file(tmp_path, "*_average.csv"))[0]
     frames = pq.read_table(single_file(tmp_path, "*_frames.parquet")).to_pandas()
@@ -396,7 +397,7 @@ def test_tag_seen_earlier_but_not_recorded_is_reported(worker, tmp_path):
     wait_for(lambda: live.get_state() is not None and 1 not in live.get_state().visible_ids
              and 1 in live.get_state().seen_ids)
     live.start_recording(0.2, "1", "1")
-    wait_for(lambda: list(tmp_path.glob("*.png")))
+    wait_for(lambda: list(tmp_path.rglob("*.png")))
     wait_for(lambda: not live.is_recording())
 
     assert [row["tag_id"] for row in read_rows(single_file(tmp_path, "*_average.csv"))] == ["0"]
@@ -490,7 +491,7 @@ def test_recording_discarded_when_camera_lost(worker, tmp_path):
     assert any("discarded" in notice.text for notice in live.get_notices())
     wait_for(live.is_connected)
     live.start_recording(0.2, "1", "1")
-    wait_for(lambda: list(tmp_path.glob("*.png")))
+    wait_for(lambda: list(tmp_path.rglob("*.png")))
 
 
 def test_waits_for_missing_camera_and_reports_once(worker):
@@ -789,6 +790,27 @@ def test_poorly_detected_tag_is_saved_as_not_well_detected(worker, tmp_path):
     assert rows["1"]["well_detected"] == "True"
 
 
+def test_recording_is_saved_in_its_bush_and_cane_folder(worker, tmp_path):
+    """All three files go in output_dir/bush<B>_cane<C>/."""
+    live = worker([{0: (300, 200), 1: (900, 200), 2: (600, 500)}])
+    record_once(live)
+
+    files = sorted(path.relative_to(tmp_path).parent.as_posix() for path in tmp_path.rglob("*.*"))
+    assert files == ["bush3_cane12"] * 3
+
+
+def test_recording_with_no_well_detected_tag_is_not_saved(worker, tmp_path):
+    """Nothing is written unless at least one tag was well detected, and the GUI hears why."""
+    with_0 = {0: (300, 200), 2: (600, 500)}
+    reference_only = {2: (600, 500)}
+    live = worker([with_0, reference_only, reference_only] * 20)
+    notice = record_once(live)
+
+    assert notice.text.startswith("Not saved") and notice.is_error
+    assert notice.verdict.well_detected == set() and 0 in notice.verdict.problems
+    assert not list(tmp_path.iterdir())
+
+
 def test_fixing_tag_size_keeps_and_rescales_detection_quality(worker, tmp_path):
     """Correcting a tag's size scales its jitter and keeps the quality columns."""
     from utils.fix_tag_size import fix_recording
@@ -796,12 +818,15 @@ def test_fixing_tag_size_keeps_and_rescales_detection_quality(worker, tmp_path):
     live = worker([{0: (300, 200), 1: (900, 200), 2: (600, 500)}])
     record_once(live)
     live.stop()
-    parquet = single_file(tmp_path, "*_frames.parquet")
-    before = {row["tag_id"]: row for row in read_rows(single_file(tmp_path, "*_average.csv"))}
+    # Only the cane folder itself: the fix copies originals into a subfolder of it.
+    folder = tmp_path / "bush3_cane12"
+    (parquet,) = folder.glob("*_frames.parquet")
+    (csv_path,) = folder.glob("*_average.csv")
+    before = {row["tag_id"]: row for row in read_rows(csv_path)}
 
     fix_recording(parquet, 0, TAG_SIZE_M, TAG_SIZE_M * 2)
 
-    after = {row["tag_id"]: row for row in read_rows(single_file(tmp_path, "*_average.csv"))}
+    after = {row["tag_id"]: row for row in read_rows(csv_path)}
     assert float(after["0"]["jitter_mm"]) == pytest.approx(2 * float(before["0"]["jitter_mm"]), abs=0.01)
     for tag in ("0", "1"):
         assert after[tag]["detected_pct"] == before[tag]["detected_pct"]
@@ -902,7 +927,7 @@ def test_exposure_ignored_during_recording(worker, tmp_path):
     wait_for(lambda: live.get_state() is not None)
     live.start_recording(0.3, "1", "1")
     live.set_exposure(500)
-    wait_for(lambda: list(tmp_path.glob("*.png")))
+    wait_for(lambda: list(tmp_path.rglob("*.png")))
     wait_for(lambda: not live.is_recording())
     current = live.get_state().sequence
     wait_for(lambda: live.get_state().sequence > current + 2)
@@ -940,7 +965,7 @@ def test_metadata_records_exposure_in_use(worker, tmp_path):
     live.set_exposure(350)
     wait_for(lambda: live.get_state().exposure == 350)
     live.start_recording(0.2, "1", "1")
-    wait_for(lambda: list(tmp_path.glob("*.png")))
+    wait_for(lambda: list(tmp_path.rglob("*.png")))
     wait_for(lambda: not live.is_recording())
 
     table = pq.read_table(single_file(tmp_path, "*_frames.parquet"))
@@ -969,7 +994,7 @@ def test_tags_not_in_config_are_ignored(worker, tmp_path):
     assert 5 not in live.get_state().seen_ids
 
     live.start_recording(0.2, "1", "1")
-    wait_for(lambda: list(tmp_path.glob("*.png")))
+    wait_for(lambda: list(tmp_path.rglob("*.png")))
     assert read_rows(single_file(tmp_path, "*_average.csv"))[0]["tag_id"] == "0"
     frames = pq.read_table(single_file(tmp_path, "*_frames.parquet")).to_pandas()
     assert set(frames["name"]) == {"cane_0", "cane_2"}

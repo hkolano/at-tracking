@@ -35,6 +35,8 @@ from src.measurement import (
 )
 
 # Warn when more than this share of a tag's frames were dropped as flips.
+# Recordings go in one folder per bush and cane inside this folder.
+DEFAULT_OUTPUT_DIR = "data/tagrecordings"
 REJECTED_WARNING_FRACTION = 0.2
 FPS_WINDOW_FRAMES = 30
 # Wait between attempts to reopen a lost camera.
@@ -110,7 +112,7 @@ class CaptureWorker:
     def __init__(
         self,
         config,
-        output_dir="data",
+        output_dir=DEFAULT_OUTPUT_DIR,
         camera_factory=RealSenseCamera,
         quality_window_seconds=QUALITY_WINDOW_SECONDS,
         quality_limits=QualityLimits(),
@@ -486,7 +488,10 @@ class CaptureWorker:
                 recording.rotations.setdefault(tag_id, []).append(rotation)
 
     def _finish_recording(self):
-        """Average a finished recording, save its files, and report the result."""
+        """Average a finished recording, save its files, and report the result.
+
+        A recording is only saved if at least one tag in it was well detected.
+        """
         recording = self._recording
         try:
             averages = {
@@ -494,6 +499,12 @@ class CaptureWorker:
                 for tag_id in recording.positions
             }
             quality, verdict = self._judge_recording(recording, averages)
+            if not verdict.well_detected:
+                # The verdict goes with the notice so the GUI can say why.
+                self._notices.put(Notice(
+                    "Not saved: no tag was well detected.", is_error=True, verdict=verdict,
+                ))
+                return
             paths = build_output_paths(
                 self.output_dir,
                 recording.bush_id,

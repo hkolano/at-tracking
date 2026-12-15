@@ -28,9 +28,11 @@ import(path : "onshape/std/common.fs", version : "3083.0");
 // Optional white dot inlaid in the back face marks the tag center
 // (the AprilTag pose origin), for lining up a clip or mount.
 //
-// clip_angle (single tags): a black wedge on the back, hinged on the right back
-// edge (seen from the front) and tilted 30 degrees, with a rounded end centered
-// on the tag center, 0.125" larger in radius than the back dot.
+// clip_angle (single tags): a black wedge on the back, tilted 30 degrees about
+// either the right back edge (seen from the front) or the parallel line tangent
+// to the wedge's rounded end, with the rounded end centered
+// on the tag center, 0.125" larger in radius than the back dot. With the back
+// dot on as well, the dot is tilted with the wedge and sits on its outer face.
 // ============================================================================
 
 export enum TabDirection
@@ -39,6 +41,15 @@ export enum TabDirection
     IN_LINE,
     annotation { "Name" : "Perpendicular (90 degrees, out the back)" }
     PERPENDICULAR
+}
+
+// Line the clip_angle wedge is revolved about. Both run parallel to the tag's Y axis in the back face.
+export enum ClipHinge
+{
+    annotation { "Name" : "Tag's right back edge (thick at the rounded end)" }
+    TAG_EDGE,
+    annotation { "Name" : "Tangent to the rounded end (thick at the tag edge)" }
+    ROUNDED_END
 }
 
 export enum AprilTagFamily
@@ -278,6 +289,12 @@ export const aprilTag = defineFeature(function(context is Context, id is Id, def
         {
             annotation { "Name" : "clip_angle (30 degree wedge on back)", "Default" : false }
             definition.clipAngle is boolean;
+
+            if (definition.clipAngle)
+            {
+                annotation { "Name" : "clip_angle hinge" }
+                definition.clipHinge is ClipHinge;
+            }
         }
 
         if (definition.addBackDot || (!definition.aprilGrid && definition.clipAngle))
@@ -494,8 +511,11 @@ export const aprilTag = defineFeature(function(context is Context, id is Id, def
         // ---------------- Optional angled clip wedge on the back (single tags only) ----------------
         // Profile on the back face (z = 0): a half circle centered on the tag center
         // (radius = dot radius + CLIP_ANGLE_CLEARANCE) with straight sides running to the
-        // right edge as seen from the front (+X). It is revolved CLIP_ANGLE out of the back
-        // about the right back edge, giving a black wedge that holds the tag at that angle.
+        // right edge as seen from the front (+X). It is revolved CLIP_ANGLE out of the back,
+        // giving a black wedge that holds the tag at that angle. The hinge is either the
+        // right back edge (x = plateW) or the parallel line tangent to the rounded end
+        // (x = -R), which tilts the tag the other way.
+        var clipAxis = undefined;   // hinge the wedge was revolved about, reused to tilt the back dot
         if (!definition.aprilGrid && definition.clipAngle)
         {
             const R = definition.dotDiameter / 2 + CLIP_ANGLE_CLEARANCE;
@@ -511,21 +531,26 @@ export const aprilTag = defineFeature(function(context is Context, id is Id, def
             skLineSegment(sk, "edge", { "start" : vector(plateW, -R), "end" : vector(plateW, R) });
             skSolve(sk);
 
-            // Hinge on the right back edge. Revolve about -Y so the wedge swings out of the back (-Z);
-            // if this geometry kernel turns the other way, redo it about +Y.
-            const hinge = vector(plateW, 0 * meter, 0 * meter);
+            // The profile lies on the -X side of the edge hinge but the +X side of the rounded-end
+            // hinge, so they revolve about opposite directions of Y to swing out of the back (-Z).
+            // If this geometry kernel turns the other way, the revolve is redone about the other.
+            const atRoundedEnd = definition.clipHinge == ClipHinge.ROUNDED_END;
+            const hinge = vector(atRoundedEnd ? -R : plateW, 0 * meter, 0 * meter);
+            const hingeDirection = atRoundedEnd ? vector(0, 1, 0) : vector(0, -1, 0);
+            clipAxis = line(hinge, hingeDirection);
             opRevolve(context, id + "clipAngleA", {
                         "entities" : qSketchRegion(id + "clipAngleSketch"),
-                        "axis" : line(hinge, vector(0, -1, 0)),
+                        "axis" : clipAxis,
                         "angleForward" : CLIP_ANGLE
                     });
             var wedgeQ = qCreatedBy(id + "clipAngleA", EntityType.BODY);
             if (evBox3d(context, { "topology" : wedgeQ }).minCorner[2] > -1e-6 * meter)
             {
                 opDeleteBodies(context, id + "clipAngleFlip", { "entities" : wedgeQ });
+                clipAxis = line(hinge, -hingeDirection);
                 opRevolve(context, id + "clipAngleB", {
                             "entities" : qSketchRegion(id + "clipAngleSketch"),
-                            "axis" : line(hinge, vector(0, 1, 0)),
+                            "axis" : clipAxis,
                             "angleForward" : CLIP_ANGLE
                         });
                 wedgeQ = qCreatedBy(id + "clipAngleB", EntityType.BODY);
@@ -668,6 +693,25 @@ export const aprilTag = defineFeature(function(context is Context, id is Id, def
                         "topCenter" : vector(0 * meter, 0 * meter, definition.dotDepth),
                         "radius" : dotR
                     });
+
+            // With the clip_angle wedge, swing the dot about the wedge's hinge by the same
+            // angle, which carries it from the back face onto the wedge's outer face, inlaid
+            // into the wedge. If the rotation went into the plate instead, turn it back past.
+            if (clipAxis != undefined)
+            {
+                const dotQ = qCreatedBy(id + "white" + "backDot", EntityType.BODY);
+                opTransform(context, id + "backDotTilt", {
+                            "bodies" : dotQ,
+                            "transform" : rotationAround(clipAxis, CLIP_ANGLE)
+                        });
+                if (evBox3d(context, { "topology" : dotQ }).maxCorner[2] > 1e-6 * meter)
+                {
+                    opTransform(context, id + "backDotTiltFlip", {
+                                "bodies" : dotQ,
+                                "transform" : rotationAround(clipAxis, -2 * CLIP_ANGLE)
+                            });
+                }
+            }
         }
 
         // ---------------- Colors and names ----------------

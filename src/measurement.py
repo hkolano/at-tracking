@@ -341,6 +341,11 @@ def recording_stem(bush_id, cane_id):
     return f"bush{clean_id(str(bush_id))}_cane{clean_id(str(cane_id))}"
 
 
+def cane_folder(directory, bush_id, cane_id):
+    """Return the folder inside directory that holds one bush and cane's recordings."""
+    return Path(directory) / recording_stem(bush_id, cane_id)
+
+
 def tag_name(names, tag_id):
     """Return a tag's display name, or tag_<id> if it has none."""
     return names.get(tag_id, f"tag_{tag_id}")
@@ -354,8 +359,12 @@ def row_pose(row):
 
 
 def build_output_paths(directory, bush_id, cane_id, started_at):
-    """Return unused output paths for a recording, named by IDs and start time."""
-    directory = Path(directory)
+    """Return unused output paths for a recording, named by IDs and start time.
+
+    Each bush and cane gets its own folder inside directory, e.g.
+    directory/bush1_cane2/bush1_cane2_20261214_1902_average.csv.
+    """
+    directory = cane_folder(directory, bush_id, cane_id)
     stem = f"{recording_stem(bush_id, cane_id)}_{started_at:%Y%m%d_%H%M}"
 
     attempt = 1

@@ -6,11 +6,11 @@ tags marked well_detected (the GUI's checkmarks), and combines them into one
 position per tag, in the reference tag's frame.
 
 Canes bend over the season, so recordings are only combined within a day. Each day
-gets its own reconstruction, saved next to the recordings as
+gets its own reconstruction, saved in the cane's folder as
 bush<B>_cane<C>_<YYYYmmdd>_reconstruction.csv.
 
 Run from the repository root:
-    python -m src.reconstruct --bush 12 --cane 3 --folder data --plot
+    python -m src.reconstruct --bush 12 --cane 3 --folder data/tagrecordings --plot
 Leave out --folder to choose it in a window. --plot also draws the tags in 3D,
 joined in tag ID order, saves the picture, and opens it in a window.
 """
@@ -26,7 +26,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from src.config import load_config
-from src.measurement import AVERAGE_SUFFIX, recording_stem, row_pose
+from src.measurement import AVERAGE_SUFFIX, cane_folder, recording_stem, row_pose
 
 # Warn when a tag's recordings disagree by more than this, which suggests the cane
 # or the reference moved between recordings.
@@ -84,8 +84,21 @@ class Reconstruction:
 
 
 def find_recordings(folder, bush_id, cane_id):
-    """Return the average CSVs for one bush and cane in a folder, oldest first."""
-    return sorted(Path(folder).glob(f"{recording_stem(bush_id, cane_id)}_*{AVERAGE_SUFFIX}"))
+    """Return the average CSVs for one bush and cane, oldest first.
+
+    Looks in the cane's own folder inside folder (folder/bush<B>_cane<C>/), and in
+    folder itself, so folder can be the recordings folder, the cane's folder, or an
+    older folder with every cane's files side by side.
+    """
+    pattern = f"{recording_stem(bush_id, cane_id)}_*{AVERAGE_SUFFIX}"
+    found = set(Path(folder).glob(pattern)) | set(cane_folder(folder, bush_id, cane_id).glob(pattern))
+    return sorted(found, key=lambda path: path.name)
+
+
+def output_folder(folder, bush_id, cane_id):
+    """Return where a cane's reconstruction is saved: its own folder if it has one."""
+    own = cane_folder(folder, bush_id, cane_id)
+    return own if own.is_dir() else Path(folder)
 
 
 def read_recording(path, include_unjudged=False):
@@ -364,7 +377,7 @@ def choose_folder():
 
     root = tk.Tk()
     root.withdraw()
-    folder = filedialog.askdirectory(title="Folder with recordings", initialdir="data")
+    folder = filedialog.askdirectory(title="Folder with recordings", initialdir="data/tagrecordings")
     root.destroy()
     return folder or None
 
@@ -374,7 +387,8 @@ def main():
     parser = argparse.ArgumentParser(description="Combine a cane's recordings into one set of tag positions.")
     parser.add_argument("--bush", required=True, help="Bush ID, as typed in the GUI")
     parser.add_argument("--cane", required=True, help="Cane ID, as typed in the GUI")
-    parser.add_argument("--folder", help="Folder with the recordings; leave out to choose in a window")
+    parser.add_argument("--folder", help="Recordings folder (e.g. data/tagrecordings) or one cane's folder; "
+                             "leave out to choose in a window")
     parser.add_argument("--date", help="Only this day, as YYYYmmdd")
     parser.add_argument("--reference", type=int, help="Reference tag ID; defaults to the most used one")
     parser.add_argument(
@@ -400,6 +414,7 @@ def main():
     paths = find_recordings(folder, args.bush, args.cane)
     if not paths:
         sys.exit(f"No recordings of bush {args.bush}, cane {args.cane} in {folder}.")
+    save_folder = output_folder(folder, args.bush, args.cane)
 
     jaw_offset_m = np.zeros(3)
     if args.config:
@@ -423,7 +438,7 @@ def main():
 
     for result in reconstructions:
         print_reconstruction(result)
-        output = Path(folder) / (
+        output = save_folder / (
             f"{recording_stem(args.bush, args.cane)}_{result.date}_reconstruction.csv"
         )
         write_reconstruction_csv(output, args.bush, args.cane, result)
@@ -433,7 +448,7 @@ def main():
         dates = [result.date for result in reconstructions]
         span = dates[0] if len(dates) == 1 else f"{dates[0]}-{dates[-1]}"
         stem = f"{recording_stem(args.bush, args.cane)}_{span}"
-        picture = Path(folder) / f"{stem}_reconstruction.png"
+        picture = save_folder / f"{stem}_reconstruction.png"
         title = f"Bush {args.bush}, cane {args.cane}"
         print(f"\nSaved {picture}. Close the plot window to finish.")
         plot_reconstructions(reconstructions, title, output_path=picture, show=True)

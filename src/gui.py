@@ -15,7 +15,7 @@ from tkinter import messagebox, ttk
 import cv2
 from PIL import Image, ImageTk
 
-from src.capture import CaptureWorker
+from src.capture import DEFAULT_OUTPUT_DIR, CaptureWorker
 from src.config import load_config
 from src.measurement import (
     DISPLAY_FILTER_SECONDS,
@@ -567,7 +567,11 @@ def main():
     """Load the config and run the GUI."""
     parser = argparse.ArgumentParser(description="Measure tag poses relative to a reference tag.")
     parser.add_argument("--config", required=True, help="YAML file with tag size and camera settings")
-    parser.add_argument("--output-dir", default="data", help="Folder for recordings")
+    parser.add_argument(
+        "--output-dir",
+        default=DEFAULT_OUTPUT_DIR,
+        help="Folder for recordings, which get one subfolder per bush and cane",
+    )
     args = parser.parse_args()
 
     worker = CaptureWorker(
